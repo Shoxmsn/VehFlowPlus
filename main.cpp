@@ -153,7 +153,7 @@ static float GetF(const char* key, float def, float lo, float hi)
 }
 
 struct Cfg {
-    int enabled = 1, customVeh = 1, quad = 1, ignoreWeight = 1, ignoreGravity = 1, handIK = 1, fixShoulders = 1, fixShadow = 1;
+    int releaseMs = 350; int enabled = 1, customVeh = 1, quad = 1, ignoreWeight = 1, ignoreGravity = 1, handIK = 1, fixShoulders = 1, fixShadow = 1;
     float fwdMul = 1, revMul = 1, weightInf = 1, uphill = 1, downhill = 1, steerSens = 1, deadzone = 0.2f;
 } C;
 
@@ -177,6 +177,7 @@ static void LoadCfg()
     C.fixShoulders = GetBool("FixShoulders", 1);
     C.fixShadow = GetBool("FixPedShadow", 1);
     C.deadzone = GetF("AnalogDeadzone", 0.2f, 0.05f, 0.45f);
+    C.releaseMs = (int)GetF("ReleaseAnimationMs", 350, 0, 1500);
 }
 
 // ---------------------------------------------------------------- funcoes do jogo
@@ -238,9 +239,9 @@ static int g_active = -1;
 static void* g_ped; static void* g_bike;
 static bool g_neutral = true, g_moving;
 static float g_throttle, g_steer, g_ramp, g_pitch, g_visSteer, g_target, g_ticks;
-static float g_holdSide = -0.56f, g_holdFwd = 0.36f;
+static float g_holdSide = -0.47f, g_holdFwd = 0.36f;
 static float g_lastLinkX, g_lastLinkY; static bool g_linked;
-static int g_curClip = -1;
+static int g_curClip = -1; static u32 g_clipSince; static int g_turnState;
 static short g_rawX, g_rawY;
 static u32 g_lastToggle, g_nextDiag; static bool g_hadToggle;
 static void* g_endPed; static u32 g_endUntil;
@@ -317,9 +318,9 @@ static void Release(const char* reason)
             FadeClips(p, false);
             if (!strcmp(reason, "input") && g_animReady && Clump(p) && ClumpReady(Clump(p)))
             {
-                BlendAnim(Clump(p), g_clips[6], 9, 8.0f);   // push_end
+                if (C.releaseMs > 0) BlendAnim(Clump(p), g_clips[6], 1, 8.0f);   // push_end (sem congelar o ultimo quadro)
                 LogV("animacao push_end");
-                g_endPed = p; g_endUntil = Now() + 700;
+                g_endPed = p; g_endUntil = Now() + (u32)(C.releaseMs > 0 ? C.releaseMs : 1);
             }
         }
     }
@@ -665,8 +666,12 @@ static void Update()
     int clip = 1; float spd = 1.0f;
     float al = vel->x * nfx + vel->y * nfy;
     if (g_ticks < 48.0f) clip = 0;
-    else if (!g_neutral && absf(g_steer) > 0.35f) { clip = g_steer < 0 ? 4 : 5; spd = 0.65f; }
+    else if (!g_neutral && al > 0.0025f && (absf(g_steer) > 0.5f || (g_turnState && absf(g_steer) > 0.28f))) { clip = g_steer < 0 ? 4 : 5; spd = 0.65f; g_turnState = 1; }
     else if (!g_neutral && absf(al) > 0.0025f) { clip = al > 0 ? 2 : 3; spd = clamp(absf(al) / (al > 0 ? 0.02f : 0.016f), 0.15f, 1.3f); }
+    if (clip < 4 || clip > 5) g_turnState = 0;
+    // tempo minimo de 450 ms entre clipes de andar/virar (evita piscar)
+    if (clip != g_curClip && g_curClip >= 2 && clip >= 2 && (int)(Now() - g_clipSince) < 450) clip = g_curClip;
+    if (clip != g_curClip) g_clipSince = Now();
     Pose(p, clip, spd);
 }
 
