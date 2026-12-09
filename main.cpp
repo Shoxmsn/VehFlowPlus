@@ -318,6 +318,7 @@ static void Release(const char* reason)
             if (!strcmp(reason, "input") && g_animReady && Clump(p) && ClumpReady(Clump(p)))
             {
                 BlendAnim(Clump(p), g_clips[6], 9, 8.0f);   // push_end
+                LogV("animacao push_end");
                 g_endPed = p; g_endUntil = Now() + 700;
             }
         }
@@ -424,26 +425,35 @@ DECL_HOOKv(MoveAnim, void* p)
     MoveAnim(p);
 }
 
+static int g_gripWhy; static int g_gripModelLogged = -1;
 static bool GetGrips(void* bike, Vec* right, Vec* left, Vec* fwd)
 {
-    void* c = Clump(bike); if (!c) return false;
-    void* frame = FrameByName(c, "handlebars"); if (!frame) return false;
-    float* m = FrameLTM(frame); if (!m) return false;
+    g_gripWhy = 0;
+    void* c = Clump(bike); if (!c) { g_gripWhy = 1; return false; }
+    void* frame = FrameByName(c, "handlebars");
+    if (!frame) frame = FrameByName(c, "forks_front");
+    if (!frame) { g_gripWhy = 2; return false; }
+    float* m = FrameLTM(frame); if (!m) { g_gripWhy = 3; return false; }
     Vec bp = Position(bike), p = col3(m, 12);
-    if (!finite3(p) || vlen(vsub(p, bp)) > 2.0f) return false;
+    if (!finite3(p) || vlen(vsub(p, bp)) > 2.0f) { g_gripWhy = 4; return false; }
     int model = AT(bike, F_MODEL, short);
-    Vec off{0.3291f, -0.12404f, 0.24287f};   // Sanchez
-    if (model != 468)
+    Vec off{0.3291f, -0.12404f, 0.24287f};   // Sanchez; tambem e o padrao se o dummy do dff for invalido
+    bool dummyOk = (model == 468);
+    Vec d{0, 0, 0};
+    if (model != 468 && model >= 0 && model < 20000 && g_modelInfo && g_modelInfo[model])
     {
-        if (model < 0 || model >= 20000 || !g_modelInfo) return false;
-        void* mi = g_modelInfo[model]; if (!mi) return false;
-        void* vs = AT(mi, F_MI_VEHSTRUCT, void*); if (!vs) return false;
-        off = AT(vs, F_VS_HANDREST, Vec); off.x = absf(off.x);
-        if (!(off.x > 0.12f && off.x < 0.75f && absf(off.y) < 0.85f && absf(off.z) < 0.95f)) return false;
+        void* vs = AT(g_modelInfo[model], F_MI_VEHSTRUCT, void*);
+        if (vs)
+        {
+            d = AT(vs, F_VS_HANDREST, Vec); d.x = absf(d.x);
+            if (d.x > 0.12f && d.x < 0.75f && absf(d.y) < 0.85f && absf(d.z) < 0.95f) { off = d; dummyOk = true; }
+        }
     }
+    if (model != g_gripModelLogged) { g_gripModelLogged = model; LogV("grip dummy model=%d hand_rest=%.3f,%.3f,%.3f %s", model, (double)d.x, (double)d.y, (double)d.z, dummyOk ? "OK" : "invalido -> usando padrao Sanchez"); }
     *right = transform(m, off); off.x = -off.x; *left = transform(m, off);
     *fwd = vunit(col3(m, 4));
-    return finite3(*right) && finite3(*left) && vlen(vsub(*right, bp)) < 2.0f && vlen(vsub(*left, bp)) < 2.0f && vlen(*fwd) > 0.5f;
+    if (!(finite3(*right) && finite3(*left) && vlen(vsub(*right, bp)) < 2.0f && vlen(vsub(*left, bp)) < 2.0f && vlen(*fwd) > 0.5f)) { g_gripWhy = 5; return false; }
+    return true;
 }
 struct BoneSave { float* ptr; u32 saved[16]; };
 static void SaveBone(BoneSave* b, float* m) { b->ptr = m; memcpy(b->saved, m, 64); }
@@ -480,7 +490,9 @@ DECL_HOOKv(PedRender, void* p)
         if (h)
         {
             int n = AT(h, 4, int); float* mats = MatArray(h); Vec r, l, f;
-            if (n >= 20 && n <= 128 && mats && GetGrips(g_bike, &r, &l, &f))
+            bool gok = n >= 20 && n <= 128 && mats && GetGrips(g_bike, &r, &l, &f);
+            if (!gok) { u32 nw = Now(); if ((int)(nw - g_gripLog) >= 0) { LogV("grip IK indisponivel: motivo=%d (1=clump 2=sem frame handlebars 3=ltm 4=longe 5=grips invalidos) bones=%d", g_gripWhy, n); g_gripLog = nw + 2000u; } }
+            if (gok)
             {
                 Vec pp = Position(p); float* pm = Matrix(p); float er = -1, el = -1;
                 float blend = clamp(g_ticks / 24.0f, 0, 1);
@@ -653,8 +665,8 @@ static void Update()
     int clip = 1; float spd = 1.0f;
     float al = vel->x * nfx + vel->y * nfy;
     if (g_ticks < 48.0f) clip = 0;
+    else if (!g_neutral && absf(g_steer) > 0.35f) { clip = g_steer < 0 ? 4 : 5; spd = 0.65f; }
     else if (!g_neutral && absf(al) > 0.0025f) { clip = al > 0 ? 2 : 3; spd = clamp(absf(al) / (al > 0 ? 0.02f : 0.016f), 0.15f, 1.3f); }
-    else if (!g_neutral && absf(g_steer) > 0.13f) { clip = g_steer < 0 ? 4 : 5; spd = 0.65f; }
     Pose(p, clip, spd);
 }
 
