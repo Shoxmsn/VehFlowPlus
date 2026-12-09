@@ -153,7 +153,7 @@ static float GetF(const char* key, float def, float lo, float hi)
 }
 
 struct Cfg {
-    int releaseMs = 350; int enabled = 1, customVeh = 1, quad = 1, ignoreWeight = 1, ignoreGravity = 1, handIK = 1, fixShoulders = 1, fixShadow = 1;
+    int releaseMs = 350; float startSpeed = 0.6f; int enabled = 1, customVeh = 1, quad = 1, ignoreWeight = 1, ignoreGravity = 1, handIK = 1, fixShoulders = 1, fixShadow = 1;
     float fwdMul = 1, revMul = 1, weightInf = 1, uphill = 1, downhill = 1, steerSens = 1, deadzone = 0.2f;
 } C;
 
@@ -177,6 +177,7 @@ static void LoadCfg()
     C.fixShoulders = GetBool("FixShoulders", 1);
     C.fixShadow = GetBool("FixPedShadow", 1);
     C.deadzone = GetF("AnalogDeadzone", 0.2f, 0.05f, 0.45f);
+    C.startSpeed = GetF("StartAnimationSpeed", 0.6f, 0.3f, 1.5f);
     C.releaseMs = (int)GetF("ReleaseAnimationMs", 350, 0, 1500);
 }
 
@@ -426,7 +427,7 @@ DECL_HOOKv(MoveAnim, void* p)
     MoveAnim(p);
 }
 
-static int g_gripWhy; static int g_gripModelLogged = -1;
+static int g_gripWhy; static void* g_gripBike; static Vec g_gripLocal; static int g_gripMode;
 static bool GetGrips(void* bike, Vec* right, Vec* left, Vec* fwd)
 {
     g_gripWhy = 0;
@@ -437,22 +438,36 @@ static bool GetGrips(void* bike, Vec* right, Vec* left, Vec* fwd)
     float* m = FrameLTM(frame); if (!m) { g_gripWhy = 3; return false; }
     Vec bp = Position(bike), p = col3(m, 12);
     if (!finite3(p) || vlen(vsub(p, bp)) > 2.0f) { g_gripWhy = 4; return false; }
-    int model = AT(bike, F_MODEL, short);
-    Vec off{0.3291f, -0.12404f, 0.24287f};   // Sanchez; tambem e o padrao se o dummy do dff for invalido
-    bool dummyOk = (model == 468);
-    Vec d{0, 0, 0};
-    if (model != 468 && model >= 0 && model < 20000 && g_modelInfo && g_modelInfo[model])
-    {
-        void* vs = AT(g_modelInfo[model], F_MI_VEHSTRUCT, void*);
-        if (vs)
-        {
-            d = AT(vs, F_VS_HANDREST, Vec); d.x = absf(d.x);
-            if (d.x > 0.12f && d.x < 0.75f && absf(d.y) < 0.85f && absf(d.z) < 0.95f) { off = d; dummyOk = true; }
-        }
-    }
-    if (model != g_gripModelLogged) { g_gripModelLogged = model; LogV("grip dummy model=%d hand_rest=%.3f,%.3f,%.3f %s", model, (double)d.x, (double)d.y, (double)d.z, dummyOk ? "OK" : "invalido -> usando padrao Sanchez"); }
-    *right = transform(m, off); off.x = -off.x; *left = transform(m, off);
     *fwd = vunit(col3(m, 4));
+    // 1) veiculos modificados: frames bikepush_grip_r / bikepush_grip_l (manoplas)
+    void* fr = FrameByName(c, "bikepush_grip_r"); void* fl = FrameByName(c, "bikepush_grip_l");
+    if (fr && fl)
+    {
+        float* mr = FrameLTM(fr); float* ml = FrameLTM(fl);
+        if (mr && ml) { *right = col3(mr, 12); *left = col3(ml, 12); if (g_gripBike != bike) { g_gripBike = bike; g_gripMode = 1; LogV("grip: usando frames bikepush_grip_r/_l"); } }
+        else { g_gripWhy = 3; return false; }
+    }
+    else
+    {
+        // 2) motos originais: dummy "bargrip" (relativo ao guidao, medido uma vez com a direcao reta)
+        if (g_gripBike != bike)
+        {
+            g_gripBike = bike; g_gripMode = 2;
+            g_gripLocal = Vec{0.3291f, -0.12404f, 0.24287f};   // padrao (Sanchez)
+            void* bg = FrameByName(c, "bargrip"); float* mb = bg ? FrameLTM(bg) : nullptr;
+            if (mb)
+            {
+                Vec d = vsub(col3(mb, 12), p);
+                Vec l{vdot(d, col3(m, 0)), vdot(d, col3(m, 4)), vdot(d, col3(m, 8))};
+                if (absf(l.x) > 0.1f && absf(l.x) < 0.9f && absf(l.y) < 0.9f && absf(l.z) < 0.9f) { g_gripLocal = l; g_gripLocal.x = absf(l.x); }
+                else g_gripMode = 3;
+            }
+            else g_gripMode = 3;
+            LogV("grip: model=%d modo=%d (2=bargrip 3=padrao) local=%.3f,%.3f,%.3f", (int)AT(bike, F_MODEL, short), g_gripMode, (double)g_gripLocal.x, (double)g_gripLocal.y, (double)g_gripLocal.z);
+        }
+        Vec off = g_gripLocal;
+        *right = transform(m, off); off.x = -off.x; *left = transform(m, off);
+    }
     if (!(finite3(*right) && finite3(*left) && vlen(vsub(*right, bp)) < 2.0f && vlen(vsub(*left, bp)) < 2.0f && vlen(*fwd) > 0.5f)) { g_gripWhy = 5; return false; }
     return true;
 }
@@ -516,26 +531,40 @@ DECL_HOOKv(PedRender, void* p)
 
 static bool Toggle(void* p)
 {
+    LogV("toggle: agachar recebido (ativo=%d)", g_active);
     if (g_active != -1) { Release("input"); return true; }
-    if (!ValidPlayer(p)) return false;
+    if (!ValidPlayer(p))
+    {
+        LogV("toggle: jogador invalido alive=%d control=%d emVeiculo=%d matriz=%d", (int)PedAlive(p), (int)PedInControl(p), (int)(FindPlayerVehicle(-1, false) != nullptr), (int)(Matrix(p) != nullptr));
+        return false;
+    }
     Vec pp = Position(p); void* list[32]; short n = 0;
     FindRange(&pp, 2.1f, false, &n, 32, list, false, true, false, false, false);
     if (n < 0 || n > 32) return false;
     void* best = nullptr; float dist = 3.61f;
     for (int i = 0; i < n; i++)
     {
-        void* v = list[i]; if (!ValidBike(v)) continue;
+        void* v = list[i];
+        if (!ValidBike(v))
+        {
+            if (IsBikeVtable(v)) { int occ = 0; for (int o = F_DRIVER; o < F_PASSENGERS_END; o += 8) if (AT(v, o, void*)) occ++; float* mm = Matrix(v); LogV("toggle: moto model=%d rejeitada: ocupantes=%d upZ=%.2f", (int)AT(v, F_MODEL, short), occ, mm ? (double)mm[10] : -9.0); }
+            continue;
+        }
         Vec bp = Position(v), vv = Velocity(v);
         float x = pp.x - bp.x, y = pp.y - bp.y; float* m = Matrix(v);
         float side = x * m[0] + y * m[1]; float d = x * x + y * y;
-        if (absf(pp.z - bp.z) > 1.2f || d < 0.16f || d > dist || side > -0.25f || vv.x * vv.x + vv.y * vv.y > 0.0004f) continue;
+        if (absf(pp.z - bp.z) > 1.2f || d < 0.16f || d > dist || side > -0.25f || vv.x * vv.x + vv.y * vv.y > 0.0004f)
+        {
+            LogV("toggle: moto model=%d rejeitada: dz=%.2f dist2=%.2f lado=%.2f vel2=%.5f (lado precisa ser < -0.25)", (int)AT(v, F_MODEL, short), (double)absf(pp.z - bp.z), (double)d, (double)side, (double)(vv.x * vv.x + vv.y * vv.y));
+            continue;
+        }
         best = v; dist = d;
     }
     if (!best) { LogV("nenhuma moto parada elegivel ao lado do jogador"); return false; }
     g_active = GetVehRef(best); if (g_active < 0) { g_active = -1; return false; }
     g_ped = p; g_bike = best; g_neutral = true; g_moving = false; g_visSteer = 0; g_target = 0; g_curClip = -1; g_ticks = 0;
     g_throttle = g_steer = g_ramp = g_pitch = 0; g_linked = false; g_rawX = g_rawY = 0; g_nextDiag = 0; g_aiCount = g_brakeCount = g_pairSkipped = 0;
-    g_endUntil = 0; g_endPed = nullptr;
+    g_endUntil = 0; g_endPed = nullptr; g_gripBike = nullptr;
     if (!EnsureAnimations()) { Release("animation initialization failed"); return false; }
     AddMoving(best);
     Log("engaged bike ref=%d model=%d", g_active, (int)AT(best, F_MODEL, short));
@@ -574,7 +603,7 @@ static void Update()
     if (!(st[0] >= -256 && st[0] <= 256)) st[0] = 0;
     if (!(st[1] >= -256 && st[1] <= 256)) st[1] = 0;
     float sx = st[0], sy = st[1];
-    if (g_ticks < 48.0f) sx = sy = 0;
+    if (g_ticks < 48.0f / C.startSpeed) sx = sy = 0;
     float x = clamp(sx / 128.0f, -1, 1), y = clamp(-sy / 128.0f, -1, 1);
     float dead = C.deadzone * (g_neutral ? 1.0f : 0.75f);
     if (absf(x) < dead) x = 0; else x = (x > 0 ? 1 : -1) * (absf(x) - dead) / (1.0f - dead);
@@ -665,7 +694,7 @@ static void Update()
     // pose
     int clip = 1; float spd = 1.0f;
     float al = vel->x * nfx + vel->y * nfy;
-    if (g_ticks < 48.0f) clip = 0;
+    if (g_ticks < 48.0f / C.startSpeed) { clip = 0; spd = C.startSpeed; }
     else if (!g_neutral && al > 0.0025f && (absf(g_steer) > 0.5f || (g_turnState && absf(g_steer) > 0.28f))) { clip = g_steer < 0 ? 4 : 5; spd = 0.65f; g_turnState = 1; }
     else if (!g_neutral && absf(al) > 0.0025f) { clip = al > 0 ? 2 : 3; spd = clamp(absf(al) / (al > 0 ? 0.02f : 0.016f), 0.15f, 1.3f); }
     if (clip < 4 || clip > 5) g_turnState = 0;
