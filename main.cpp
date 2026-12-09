@@ -153,7 +153,7 @@ static float GetF(const char* key, float def, float lo, float hi)
 }
 
 struct Cfg {
-    int releaseMs = 350; float startSpeed = 0.6f; int enabled = 1, customVeh = 1, quad = 1, ignoreWeight = 1, ignoreGravity = 1, handIK = 1, fixShoulders = 1, fixShadow = 1;
+    int releaseMs = 350; float startSpeed = 0.6f; float pedBack = 0.30f; int enabled = 1, customVeh = 1, quad = 1, ignoreWeight = 1, ignoreGravity = 1, handIK = 1, fixShoulders = 1, fixShadow = 1;
     float fwdMul = 1, revMul = 1, weightInf = 1, uphill = 1, downhill = 1, steerSens = 1, deadzone = 0.2f;
 } C;
 
@@ -177,6 +177,7 @@ static void LoadCfg()
     C.fixShoulders = GetBool("FixShoulders", 1);
     C.fixShadow = GetBool("FixPedShadow", 1);
     C.deadzone = GetF("AnalogDeadzone", 0.2f, 0.05f, 0.45f);
+    C.pedBack = GetF("PedDistanceBehindHandlebars", 0.30f, 0.0f, 0.8f);
     C.startSpeed = GetF("StartAnimationSpeed", 0.6f, 0.3f, 1.5f);
     C.releaseMs = (int)GetF("ReleaseAnimationMs", 350, 0, 1500);
 }
@@ -471,6 +472,16 @@ static bool GetGrips(void* bike, Vec* right, Vec* left, Vec* fwd)
     if (!(finite3(*right) && finite3(*left) && vlen(vsub(*right, bp)) < 2.0f && vlen(vsub(*left, bp)) < 2.0f && vlen(*fwd) > 0.5f)) { g_gripWhy = 5; return false; }
     return true;
 }
+static bool g_hbValid;
+static bool HandlebarY(void* bike, float* y)
+{
+    void* c = Clump(bike); if (!c) return false;
+    void* fr = FrameByName(c, "handlebars"); if (!fr) fr = FrameByName(c, "forks_front"); if (!fr) return false;
+    float* m = FrameLTM(fr); float* bm = Matrix(bike); if (!m || !bm) return false;
+    float v = vdot(vsub(col3(m, 12), Position(bike)), vunit(col3(bm, 4)));
+    if (!(v > 0.1f && v < 1.2f)) return false;
+    *y = v; return true;
+}
 struct BoneSave { float* ptr; u32 saved[16]; };
 static void SaveBone(BoneSave* b, float* m) { b->ptr = m; memcpy(b->saved, m, 64); }
 static void RestoreBone(BoneSave* b) { memcpy(b->ptr, b->saved, 64); }
@@ -564,7 +575,7 @@ static bool Toggle(void* p)
     g_active = GetVehRef(best); if (g_active < 0) { g_active = -1; return false; }
     g_ped = p; g_bike = best; g_neutral = true; g_moving = false; g_visSteer = 0; g_target = 0; g_curClip = -1; g_ticks = 0;
     g_throttle = g_steer = g_ramp = g_pitch = 0; g_linked = false; g_rawX = g_rawY = 0; g_nextDiag = 0; g_aiCount = g_brakeCount = g_pairSkipped = 0;
-    g_endUntil = 0; g_endPed = nullptr; g_gripBike = nullptr;
+    g_endUntil = 0; g_endPed = nullptr; g_gripBike = nullptr; g_hbValid = false; g_holdFwd = 0.36f;
     if (!EnsureAnimations()) { Release("animation initialization failed"); return false; }
     AddMoving(best);
     Log("engaged bike ref=%d model=%d", g_active, (int)AT(best, F_MODEL, short));
@@ -676,7 +687,8 @@ static void Update()
         av->x += fx * ch; av->y += fy * ch;
     }
     AT(v, F_TURN, Vec).z = 0;
-    // posiciona o CJ ao lado da moto
+    // posiciona o CJ ao lado da moto, recuado em relacao ao guidao
+    if (!g_hbValid) { float hy; if (HandlebarY(v, &hy)) { g_holdFwd = hy - C.pedBack; g_hbValid = true; LogV("posicao do CJ: guidao y=%.3f -> avanco=%.3f lado=%.3f", (double)hy, (double)g_holdFwd, (double)g_holdSide); } }
     float tx = bp.x + rx * g_holdSide + fx * g_holdFwd, ty = bp.y + ry * g_holdSide + fy * g_holdFwd;
     float ex2 = tx - pp.x, ey2 = ty - pp.y;
     float limit = fminf(g_ticks * 0.005f, 0.1f), gain = clamp(0.35f * dt, 0, 0.8f);
