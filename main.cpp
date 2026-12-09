@@ -336,7 +336,7 @@ static bool IsHeld(void* v) { return g_ready && g_active >= 0 && v && v == g_bik
 // ---------------------------------------------------------------- fisica (VehFlow+ 0.64)
 static void DriveCommand(float x, float y, float dt, float* yaw)
 {
-    if (y == 0) { g_throttle = 0; g_steer = 0; *yaw = 0; return; }
+    if (y == 0) { g_throttle = 0; g_steer = x; *yaw = 0; return; }   // parado: so o guidao acompanha o analogico
     if (g_throttle * y < 0) g_throttle = 0;
     g_throttle += clamp(y - g_throttle, -0.075f * dt, 0.075f * dt);
     g_steer += clamp(x - g_steer, -0.16f * dt, 0.16f * dt);
@@ -619,6 +619,7 @@ static void Update()
     float dead = C.deadzone * (g_neutral ? 1.0f : 0.75f);
     if (absf(x) < dead) x = 0; else x = (x > 0 ? 1 : -1) * (absf(x) - dead) / (1.0f - dead);
     if (absf(y) < dead) y = 0; else y = (y > 0 ? 1 : -1) * (absf(y) - dead) / (1.0f - dead);
+    if (y != 0 && absf(y) < 0.30f && absf(x) > absf(y) * 1.2f) y = 0;   // analogico quase so lateral: so vira o guidao, a moto nao anda
     g_neutral = (y == 0);
     float fx = m[4], fy = m[5], rx = m[0], ry = m[1];
     float len2 = fx * fx + fy * fy; if (len2 < 0.4f) { Release("bike tilted"); return; }
@@ -634,7 +635,7 @@ static void Update()
     }
     g_ramp = ramp;
     float tgt = ramp * (ramp >= 0 ? e.maxFwd : e.maxRev); g_target = tgt;
-    float want = g_neutral ? 0 : -0.42f * g_steer;
+    float want = -0.42f * g_steer;   // parado: g_steer segue o analogico lateral; andando: suavizado
     g_visSteer += clamp(want - g_visSteer, -0.065f * dt, 0.065f * dt);
     float inv = 1.0f / root(len2), nfx = fx * inv, nfy = fy * inv;
     if (absf(yaw) > 0.00001f)
@@ -728,6 +729,12 @@ DECL_HOOKv(GameProcess)
         float thr = C.deadzone * (g_neutral ? 1.0f : 0.75f) * 128.0f;
         float av = absf(a[1]);
         g_moving = av >= thr && av <= 256;
+        if (g_moving)
+        {   // mesma regra do Update: analogico quase so lateral nao empurra a moto
+            float dz = C.deadzone * (g_neutral ? 1.0f : 0.75f);
+            float yy = (av / 128.0f - dz) / (1.0f - dz), xx = (absf(a[0]) / 128.0f - dz) / (1.0f - dz); if (xx < 0) xx = 0;
+            if (yy < 0.30f && xx > yy * 1.2f) g_moving = false;
+        }
         if (!g_moving) { Vec* v = &AT(g_bike, F_MOVE, Vec); v->x = 0; v->y = 0; }
     }
     else g_moving = false;
