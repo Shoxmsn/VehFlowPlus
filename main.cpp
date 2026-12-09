@@ -36,7 +36,7 @@ enum : u32 {
     O_REMOVEADD = 0x4e08d0, O_LOS = 0x5075a4,
     O_STREAMOPEN = 0x280e44, O_STREAMCLOSE = 0x280d24, O_LOADIFP = 0x46776c, O_GETBLOCK = 0x4668f0,
     O_GETBLOCKIDX = 0x46695c, O_ADDBLOCKREF = 0x4688b4, O_GETANIM = 0x466a3c, O_BLENDANIM = 0x466d8c,
-    O_GETASSOC = 0x46aaf4, O_SETBLENDTO = 0x4620d0, O_CLUMPREADY = 0x46a974,
+    O_GETASSOC = 0x46aaf4, O_SETBLENDTO = 0x4620d0, O_CLUMPREADY = 0x46a974, O_FIRSTASSOC = 0x46623c, O_NEXTASSOC = 0x46adac,
     O_GETHIER = 0x6f54cc, O_BONEIDX = 0x255be8, O_MATARRAY = 0x255b68, O_FRAMENAME = 0x45be78,
     O_FRAMELTM = 0x26fe10, O_RWMATUPD = 0x27e218,
     // hooks
@@ -210,6 +210,8 @@ static void (*AddBlockRef)(int);
 static void* (*GetAnim)(const char*, const void*);
 static void* (*BlendAnim)(void*, void*, int, float);
 static void* (*GetAssoc)(void*, const char*);
+static void* (*FirstAssoc)(void*);
+static void* (*NextAssoc)(void*);
 static void (*SetBlendTo)(void*, float, float);
 static bool (*ClumpReady)(void*);
 static void* (*GetHier)(void*);
@@ -292,10 +294,12 @@ static bool EnsureAnimations()
 static void FadeClips(void* p, bool includeEnd)
 {
     void* c = Clump(p); if (!g_animReady || !c || !ClumpReady(c)) return;
-    for (int i = 0; i < (includeEnd ? 7 : 6); i++)
-    {
-        void* a = GetAssoc(c, kClip[i]);
-        if (a) { AT(a, F_ASSOC_FLAGS, unsigned short) |= 4; SetBlendTo(a, 0.0f, 8.0f); }
+    int n = 0;
+    for (void* a = FirstAssoc(c); a && n < 64; a = NextAssoc(a), n++)
+    {   // todas as copias dos nossos clipes (podem existir duplicadas)
+        void* h = AT(a, 0x28, void*);
+        for (int i = 0; i < (includeEnd ? 7 : 6); i++)
+            if (h == g_clips[i]) { AT(a, F_ASSOC_FLAGS, unsigned short) |= 4; SetBlendTo(a, 0.0f, 8.0f); break; }
     }
 }
 static void Pose(void* p, int clip, float speed)
@@ -349,7 +353,7 @@ static Effort PushEffort(float mass, float pitch, float throttle)
     float m = clamp(500.0f / mass, 0.4f, 1.5f);
     if (C.weightInf != 1.0f) m = clamp((m - 1) * C.weightInf + 1, 0.3f, 1.7f);
     if (C.ignoreWeight) m = 1.0f;
-    float g = C.ignoreGravity ? 0.0f : clamp(throttle < 0 ? -pitch : pitch, -0.6f, 0.6f);
+    float g = (C.ignoreGravity || throttle < 0) ? 0.0f : clamp(throttle < 0 ? -pitch : pitch, -0.6f, 0.6f);
     float inv = 1.0f / m;
     float U = clamp(C.uphill * g * inv, 0, 1.5f), D = clamp(C.downhill * -g * inv, 0, 1.5f);
     float fF = 1 + 0.5f * D / (D + 0.12f), fR = 1 + 0.42f * D / (D + 0.08f);
@@ -361,7 +365,7 @@ static Effort PushEffort(float mass, float pitch, float throttle)
     Effort e;
     e.accel = 0.115f * m * fwdSlope;
     e.maxFwd = 0.026f * sp * C.fwdMul;
-    e.maxRev = 0.02f * sp * C.revMul;
+    e.maxRev = 0.026f * sp * C.revMul;   // re sem limite de inclinacao
     e.cap = 0.02f * m * boost;
     return e;
 }
@@ -619,7 +623,8 @@ static void Update()
     float dead = C.deadzone * (g_neutral ? 1.0f : 0.75f);
     if (absf(x) < dead) x = 0; else x = (x > 0 ? 1 : -1) * (absf(x) - dead) / (1.0f - dead);
     if (absf(y) < dead) y = 0; else y = (y > 0 ? 1 : -1) * (absf(y) - dead) / (1.0f - dead);
-    if (y != 0 && absf(y) < 0.30f && absf(x) > absf(y) * 1.2f) y = 0;   // analogico quase so lateral: so vira o guidao, a moto nao anda
+    if (absf(y) < 0.08f) y = 0;   // faixa estreita no eixo horizontal: so vira o guidao
+    else { float mg = root(x * x + y * y); if (mg > 1) mg = 1; y = (y > 0 ? 1 : -1) * mg; }   // metade de cima = frente, de baixo = re; velocidade pela intensidade
     g_neutral = (y == 0);
     float fx = m[4], fy = m[5], rx = m[0], ry = m[1];
     float len2 = fx * fx + fy * fy; if (len2 < 0.4f) { Release("bike tilted"); return; }
@@ -732,8 +737,8 @@ DECL_HOOKv(GameProcess)
         if (g_moving)
         {   // mesma regra do Update: analogico quase so lateral nao empurra a moto
             float dz = C.deadzone * (g_neutral ? 1.0f : 0.75f);
-            float yy = (av / 128.0f - dz) / (1.0f - dz), xx = (absf(a[0]) / 128.0f - dz) / (1.0f - dz); if (xx < 0) xx = 0;
-            if (yy < 0.30f && xx > yy * 1.2f) g_moving = false;
+            float yy = (av / 128.0f - dz) / (1.0f - dz);
+            if (yy < 0.08f) g_moving = false;
         }
         if (!g_moving) { Vec* v = &AT(g_bike, F_MOVE, Vec); v->x = 0; v->y = 0; }
     }
@@ -762,7 +767,7 @@ extern "C" void OnAllModsLoaded()
     BIND(GetPad, O_GETPAD); BIND(LeftAnalog, O_LEFTANALOG); BIND(SetStatic, O_SETSTATIC); BIND(RotZ, O_ROTZ); BIND(MatUpdate, O_MATUPDATE);
     BIND(UpdateFrame, O_UPDATEFRAME); BIND(RemoveAdd, O_REMOVEADD); BIND(LineClear, O_LOS);
     BIND(StreamOpen, O_STREAMOPEN); BIND(StreamClose, O_STREAMCLOSE); BIND(LoadIFP, O_LOADIFP); BIND(GetBlock, O_GETBLOCK); BIND(GetBlockIdx, O_GETBLOCKIDX);
-    BIND(AddBlockRef, O_ADDBLOCKREF); BIND(GetAnim, O_GETANIM); BIND(BlendAnim, O_BLENDANIM); BIND(GetAssoc, O_GETASSOC); BIND(SetBlendTo, O_SETBLENDTO);
+    BIND(AddBlockRef, O_ADDBLOCKREF); BIND(GetAnim, O_GETANIM); BIND(BlendAnim, O_BLENDANIM); BIND(GetAssoc, O_GETASSOC); BIND(FirstAssoc, O_FIRSTASSOC); BIND(NextAssoc, O_NEXTASSOC); BIND(SetBlendTo, O_SETBLENDTO);
     BIND(ClumpReady, O_CLUMPREADY); BIND(GetHier, O_GETHIER); BIND(BoneIdx, O_BONEIDX); BIND(MatArray, O_MATARRAY); BIND(FrameByName, O_FRAMENAME);
     BIND(FrameLTM, O_FRAMELTM); BIND(RwMatUpdate, O_RWMATUPD);
     g_modelInfo = (void**)(base + D_MODELINFO);
