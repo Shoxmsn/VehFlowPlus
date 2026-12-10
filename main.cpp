@@ -712,9 +712,10 @@ static void Update()
     if (absf(x) < dead) x = 0; else x = (x > 0 ? 1 : -1) * (absf(x) - dead) / (1.0f - dead);
     if (absf(y) < dead) y = 0; else y = (y > 0 ? 1 : -1) * (absf(y) - dead) / (1.0f - dead);
     if (absf(y) < 0.08f) y = 0;   // faixa estreita no eixo horizontal: so vira o guidao
-    else { float mg = root(x * x + y * y); if (mg > 1) mg = 1; y = (y > 0 ? 1 : -1) * mg; }   // metade de cima = frente, de baixo = re; velocidade pela intensidade
+    else { float mg = root(x * x + y * y); if (mg > 1) mg = 1; y = (y > 0 ? 1 : -1) * (0.45f + 0.55f * mg); }   // metade de cima = frente, de baixo = re; velocidade pela intensidade
     g_neutral = (y == 0);
-    { u8* bf = &AT(v, 0x800, u8); if (g_neutral) *bf |= 1; else *bf &= ~1; }   // parada: pe de apoio do jogo (inclinacao padrao); empurrando: sem pe de apoio
+    static float s_idle; if (g_neutral) s_idle += dt; else s_idle = 0;
+    { u8* bf = &AT(v, 0x800, u8); if (g_neutral && s_idle > 70.0f) *bf |= 1; else *bf &= ~1; }   // pe de apoio so apos ~1.4 s parado (evita balancar a cada pausa)   // parada: pe de apoio do jogo (inclinacao padrao); empurrando: sem pe de apoio
     if (!g_neutral) g_anchorOk = false;
     else if (!g_anchorOk) { g_anchor = bp; g_anchorOk = true; }
     else
@@ -776,7 +777,7 @@ static void Update()
     if (g_enableLogs && (!g_nextDiag || gear != lastGear || (int)(now - g_nextDiag) >= 0))
     {
         lastGear = gear;
-        LogV("drive stick=%.1f,%.1f cmd=%.2f,%.2f throttle=%.2f target=%.4f vel=%.4f,%.4f dt=%.2f", (double)st[0], (double)st[1], (double)x, (double)y, (double)g_throttle, (double)tgt, (double)vel->x, (double)vel->y, (double)dt);
+        LogV("drive stick=%.1f,%.1f cmd=%.2f,%.2f throttle=%.2f target=%.4f vel=%.4f,%.4f dt=%.2f stand=%d pos=%.2f,%.2f", (double)st[0], (double)st[1], (double)x, (double)y, (double)g_throttle, (double)tgt, (double)vel->x, (double)vel->y, (double)dt, (int)(AT(v, 0x800, u8) & 1), (double)Matrix(v)[12], (double)Matrix(v)[13]);
         LogV("balance upZ=%.3f rightZ=%.3f gap=%.3f,%.3f neutral=%d pairSkipped=%u ai=%u brakeCleared=%u visual=%.3f", (double)m[10], (double)m[2], (double)dx, (double)dy, (int)g_neutral, g_pairSkipped, g_aiCount, g_brakeCount, (double)g_visSteer);
         g_nextDiag = now + 1000u;
     }
