@@ -259,6 +259,7 @@ static int g_curClip = -1; static u32 g_clipSince; static int g_turnState;
 static short g_rawX, g_rawY;
 static u32 g_lastToggle, g_nextDiag; static bool g_hadToggle;
 static void* g_endPed; static u32 g_endUntil;
+static bool g_endInput; static u32 g_endAt;   // jogador mexeu o analogico durante a saida
 static int g_relRef = -1; static void *g_relBike, *g_relPed; static u32 g_relUntil, g_relHold; static float g_relX, g_relY;   // apos soltar: moto fica parada onde esta
 static bool Settling(void* a, void* b) { return g_relUntil && ((a == g_relPed && b == g_relBike) || (a == g_relBike && b == g_relPed)); }
 static bool g_firstProcess;
@@ -339,7 +340,7 @@ static void Release(const char* reason)
     if (g_active != -1)
     {
         Log("released: %s", reason);
-        if (g_bike && g_ped) { float* bm = Matrix(g_bike); g_relRef = g_active; g_relBike = g_bike; g_relPed = g_ped; g_relX = bm[12]; g_relY = bm[13]; g_relHold = Now() + 1800u; g_relUntil = Now() + 8000u; AT(g_bike, 0x800, u8) |= 1; }
+        if (g_bike && g_ped) { float* bm = Matrix(g_bike); g_relRef = g_active; g_relBike = g_bike; g_relPed = g_ped; g_relX = bm[12]; g_relY = bm[13]; g_relHold = Now() + 500u; g_relUntil = Now() + 8000u; AT(g_bike, 0x800, u8) |= 1; }
         void* p = FindPlayerPed(-1);
         if (p && p == g_ped)
         {
@@ -347,9 +348,9 @@ static void Release(const char* reason)
             if (!strcmp(reason, "input") && g_animReady && Clump(p) && ClumpReady(Clump(p)))
             {
                 float sc = C.releaseMs > 0 ? C.releaseMs / 350.0f : 0.0f;
-                if (sc > 0) { BlendAnim(Clump(p), g_clips[8], 1, 8.0f); g_endMid = Now() + (u32)(650 * sc); g_endMid2 = Now() + (u32)(1350 * sc); }   // push_leave -> push_end -> push_exit_step
+                if (sc > 0) { BlendAnim(Clump(p), g_clips[8], 1, 8.0f); g_endMid = Now() + (u32)(500 * sc); g_endMid2 = Now() + (u32)(1000 * sc); g_endInput = false; g_endAt = Now(); }   // push_leave -> push_end -> push_exit_step
                 LogV("animacao push_leave");
-                g_endPed = p; g_endUntil = Now() + (u32)(sc > 0 ? 2150 * sc : 1);
+                g_endPed = p; g_endUntil = Now() + (u32)(sc > 0 ? 1700 * sc : 1);
             }
         }
     }
@@ -442,12 +443,14 @@ DECL_HOOKv(BikePreRender, void* v)
 DECL_HOOK(short, PadX, void* pad)
 {
     short v = PadX(pad);
+    if (g_endUntil && pad == GetPad(0) && absf(v) > 40) g_endInput = true;
     if (g_ready && g_active >= 0 && pad == GetPad(0)) { if (absf(v) > absf(g_rawX)) g_rawX = v; return 0; }
     return v;
 }
 DECL_HOOK(short, PadY, void* pad)
 {
     short v = PadY(pad);
+    if (g_endUntil && pad == GetPad(0) && absf(v) > 40) g_endInput = true;
     if (g_ready && g_active >= 0 && pad == GetPad(0)) { if (absf(v) > absf(g_rawY)) g_rawY = v; return 0; }
     return v;
 }
@@ -647,6 +650,8 @@ DECL_HOOK(bool, Duck, void* pad, void* p)
 
 static void Update()
 {
+    if (g_endUntil && g_endInput && (int)(Now() - g_endAt) > 250) { g_endMid = g_endMid2 = 0; g_endUntil = Now(); LogV("saida cancelada: jogador mexeu o analogico"); }
+    g_endInput = false;
     if (g_endMid && (int)(Now() - g_endMid) >= 0)
     {
         void* p = FindPlayerPed(-1);
@@ -682,8 +687,6 @@ static void Update()
             if ((int)(Now() - g_relHold) < 0)
             {
                 Vec* rvel = &AT(rv, F_MOVE, Vec); rvel->x = 0; rvel->y = 0; AT(rv, F_TURN, Vec).z = 0;
-                float* rm = Matrix(rv); float ax = rm[12] - g_relX, ay = rm[13] - g_relY, d2 = ax * ax + ay * ay;
-                if (d2 > 0.0004f && d2 < 1.0f) { rm[12] = g_relX; rm[13] = g_relY; MatUpdate(rm); UpdateFrame(rv); }
             }
             void* rp = FindPlayerPed(-1);
             if (rp && ValidPlayer(rp)) { Vec a = Position(rp), b = Position(rv); float dx = a.x - b.x, dy = a.y - b.y; if (dx * dx + dy * dy > 1.44f) g_relUntil = 0; }
