@@ -153,7 +153,7 @@ static float GetF(const char* key, float def, float lo, float hi)
 }
 
 struct Cfg {
-    int releaseMs = 350; float startSpeed = 0.6f; float pedFwd = -0.15f; float barDir = 1.0f; int enabled = 1, customVeh = 1, quad = 1, ignoreWeight = 0, ignoreGravity = 1, handIK = 1, fixShoulders = 1, fixShadow = 1;
+    int wakeEngine = 1; int releaseMs = 350; float startSpeed = 0.6f; float pedFwd = -0.15f; float barDir = 1.0f; int enabled = 1, customVeh = 1, quad = 1, ignoreWeight = 0, ignoreGravity = 1, handIK = 1, fixShoulders = 1, fixShadow = 1;
     float fwdMul = 1, revMul = 1, weightInf = 1.4f, uphill = 1, downhill = 1, steerSens = 1, deadzone = 0.2f;
 } C;
 
@@ -166,6 +166,7 @@ static void LoadCfg()
     C.customVeh = GetBool("EnableCustomVehicles", 1);
     C.quad = GetBool("EnableQuadbike", 1);
     C.ignoreWeight = GetBool("IgnoreBikeWeight", 0);
+    C.wakeEngine = GetBool("WorkWithEngineOff", 1);
     C.ignoreGravity = GetBool("IgnoreGravity", 1);
     C.fwdMul = GetF("ForwardSpeedMultiplier", 1, 0.5f, 1.5f);
     C.revMul = GetF("ReverseSpeedMultiplier", 1, 0.5f, 1.5f);
@@ -259,6 +260,7 @@ static int g_curClip = -1; static u32 g_clipSince; static int g_turnState;
 static short g_rawX, g_rawY;
 static u32 g_lastToggle, g_nextDiag; static bool g_hadToggle;
 static void* g_endPed; static u32 g_endUntil;
+static bool g_engOrig; static bool g_lockOn; static float g_lockX, g_lockY;
 static bool g_endInput; static u32 g_endAt;   // jogador mexeu o analogico durante a saida
 static int g_relRef = -1; static void *g_relBike, *g_relPed; static u32 g_relUntil, g_relHold; static float g_relX, g_relY;   // apos soltar: moto fica parada onde esta
 static bool Settling(void* a, void* b) { return g_relUntil && ((a == g_relPed && b == g_relBike) || (a == g_relBike && b == g_relPed)); }
@@ -340,7 +342,8 @@ static void Release(const char* reason)
     if (g_active != -1)
     {
         Log("released: %s", reason);
-        if (g_bike && g_ped) { float* bm = Matrix(g_bike); g_relRef = g_active; g_relBike = g_bike; g_relPed = g_ped; g_relX = bm[12]; g_relY = bm[13]; g_relHold = Now() + 500u; g_relUntil = Now() + 8000u; AT(g_bike, 0x800, u8) |= 1; }
+        if (g_bike && g_ped && C.wakeEngine && !g_engOrig && ValidBike(g_bike)) AT(g_bike, F_VEHFLAGS, u8) &= ~0x10;
+        if (g_bike && g_ped) { float* bm = Matrix(g_bike); g_relRef = g_active; g_relBike = g_bike; g_relPed = g_ped; g_relX = bm[12]; g_relY = bm[13]; g_relHold = Now() + 500u; g_relUntil = Now() + 8000u; AT(g_bike, 0x800, u8) |= 0x10; }
         void* p = FindPlayerPed(-1);
         if (p && p == g_ped)
         {
@@ -425,7 +428,7 @@ DECL_HOOK(bool, BikeAI, void* v, unsigned* flags)
         if (g_moving)
         {
             if (*brake > 0 || (*vf & 0x20)) g_brakeCount++;
-            *gas = 0; *brake = 0; *vf &= ~0x20; AT(v, 0x800, u8) &= ~1;
+            *gas = 0; *brake = 0; *vf &= ~0x20; AT(v, 0x800, u8) &= ~0x10;
         }
         AT(v, F_STEER, float) = 0;
     }
@@ -635,6 +638,8 @@ static bool Toggle(void* p)
     if (!EnsureAnimations()) { Release("animation initialization failed"); return false; }
     AddMoving(best);
     Log("engaged bike ref=%d model=%d", g_active, (int)AT(best, F_MODEL, short));
+    g_engOrig = (AT(best, F_VEHFLAGS, u8) & 0x10) != 0; g_lockOn = false;
+    LogV("estado da moto: motor=%d status=%d estatica=%d fisica=0x%x bikeflags=0x%02x", (int)g_engOrig, (int)(AT(best, 0x5a, u8) >> 3), (int)((AT(best, 0x28, unsigned)>>2)&1), (unsigned)AT(best, 0x64, unsigned), (unsigned)AT(best, 0x800, u8));
     { float ms = AT(best, F_MASS, float); Effort ef = PushEffort(ms, 0, 1); LogV("peso: massa=%.0f accel=%.4f maxFrente=%.4f maxRe=%.4f forcaMax=%.4f", (double)ms, (double)ef.accel, (double)ef.maxFwd, (double)ef.maxRev, (double)ef.cap); }
     return true;
 }
@@ -683,7 +688,7 @@ static void Update()
         if ((int)(Now() - g_relUntil) >= 0 || g_active >= 0 || rv != g_relBike || !ValidBike(rv)) g_relUntil = 0;
         else
         {
-            AT(rv, 0x800, u8) |= 1;   // pe de apoio do jogo
+            AT(rv, 0x800, u8) |= 0x10;   // pe de apoio do jogo (bOnSideStand)
             if ((int)(Now() - g_relHold) < 0)
             {
                 Vec* rvel = &AT(rv, F_MOVE, Vec); rvel->x = 0; rvel->y = 0; AT(rv, F_TURN, Vec).z = 0;
@@ -714,8 +719,9 @@ static void Update()
     if (absf(y) < 0.08f) y = 0;   // faixa estreita no eixo horizontal: so vira o guidao
     else { float mg = root(x * x + y * y); if (mg > 1) mg = 1; y = (y > 0 ? 1 : -1) * (0.45f + 0.55f * mg); }   // metade de cima = frente, de baixo = re; velocidade pela intensidade
     g_neutral = (y == 0);
+    if (C.wakeEngine) AT(v, F_VEHFLAGS, u8) |= 0x10;   // motor 'ligado' so para a fisica funcionar; restaurado ao soltar
     static float s_idle; if (g_neutral) s_idle += dt; else s_idle = 0;
-    { u8* bf = &AT(v, 0x800, u8); if (g_neutral && s_idle > 70.0f) *bf |= 1; else *bf &= ~1; }   // pe de apoio so apos ~1.4 s parado (evita balancar a cada pausa)   // parada: pe de apoio do jogo (inclinacao padrao); empurrando: sem pe de apoio
+    { u8* bf = &AT(v, 0x800, u8); if (g_neutral && s_idle > 70.0f) *bf |= 0x10; else *bf &= ~0x10; }   // pe de apoio so apos ~1.4 s parado (evita balancar a cada pausa)   // parada: pe de apoio do jogo (inclinacao padrao); empurrando: sem pe de apoio
     if (!g_neutral) g_anchorOk = false;
     else if (!g_anchorOk) { g_anchor = bp; g_anchorOk = true; }
     else
@@ -741,6 +747,12 @@ static void Update()
     float want = -0.42f * g_steer;   // parado: g_steer segue o analogico lateral; andando: suavizado
     g_visSteer += clamp(want - g_visSteer, -0.065f * dt, 0.065f * dt);
     float inv = 1.0f / root(len2), nfx = fx * inv, nfy = fy * inv;
+    if (!g_neutral && absf(g_steer) < 0.03f && absf(x) < 0.03f)
+    {   // sem curva: trava a direcao para a moto ir reta
+        if (!g_lockOn) { g_lockX = nfx; g_lockY = nfy; g_lockOn = true; }
+        else { float cr = nfx * g_lockY - nfy * g_lockX, dt_ = nfx * g_lockX + nfy * g_lockY; yaw += clamp(atan2f(cr, dt_) * 0.3f, -0.01f, 0.01f); }
+    }
+    else g_lockOn = false;
     if (absf(yaw) > 0.00001f)
     {
         float sn = yaw * (1 - yaw * yaw / 6.0f);
@@ -777,7 +789,7 @@ static void Update()
     if (g_enableLogs && (!g_nextDiag || gear != lastGear || (int)(now - g_nextDiag) >= 0))
     {
         lastGear = gear;
-        LogV("drive stick=%.1f,%.1f cmd=%.2f,%.2f throttle=%.2f target=%.4f vel=%.4f,%.4f dt=%.2f stand=%d pos=%.2f,%.2f", (double)st[0], (double)st[1], (double)x, (double)y, (double)g_throttle, (double)tgt, (double)vel->x, (double)vel->y, (double)dt, (int)(AT(v, 0x800, u8) & 1), (double)Matrix(v)[12], (double)Matrix(v)[13]);
+        LogV("drive stick=%.1f,%.1f cmd=%.2f,%.2f throttle=%.2f target=%.4f vel=%.4f,%.4f dt=%.2f stand=%d pos=%.2f,%.2f", (double)st[0], (double)st[1], (double)x, (double)y, (double)g_throttle, (double)tgt, (double)vel->x, (double)vel->y, (double)dt, (int)((AT(v, 0x800, u8) >> 4) & 1), (double)Matrix(v)[12], (double)Matrix(v)[13]);
         LogV("balance upZ=%.3f rightZ=%.3f gap=%.3f,%.3f neutral=%d pairSkipped=%u ai=%u brakeCleared=%u visual=%.3f", (double)m[10], (double)m[2], (double)dx, (double)dy, (int)g_neutral, g_pairSkipped, g_aiCount, g_brakeCount, (double)g_visSteer);
         g_nextDiag = now + 1000u;
     }
