@@ -153,7 +153,7 @@ static float GetF(const char* key, float def, float lo, float hi)
 }
 
 struct Cfg {
-    int releaseMs = 350; float startSpeed = 0.6f; float pedFwd = 0.20f; float barDir = 1.0f; int enabled = 1, customVeh = 1, quad = 1, ignoreWeight = 0, ignoreGravity = 1, handIK = 1, fixShoulders = 1, fixShadow = 1;
+    int releaseMs = 350; float startSpeed = 0.6f; float pedFwd = -0.15f; float barDir = 1.0f; int enabled = 1, customVeh = 1, quad = 1, ignoreWeight = 0, ignoreGravity = 1, handIK = 1, fixShoulders = 1, fixShadow = 1;
     float fwdMul = 1, revMul = 1, weightInf = 1.4f, uphill = 1, downhill = 1, steerSens = 1, deadzone = 0.2f;
 } C;
 
@@ -178,7 +178,7 @@ static void LoadCfg()
     C.fixShadow = GetBool("FixPedShadow", 1);
     C.deadzone = GetF("AnalogDeadzone", 0.2f, 0.05f, 0.45f);
     C.barDir = GetF("HandlebarDirection", 1.0f, -1.0f, 1.0f) < 0 ? -1.0f : 1.0f;
-    C.pedFwd = GetF("PedForwardFromSeat", 0.20f, -0.5f, 0.8f);
+    C.pedFwd = GetF("PedForwardFromSeat", -0.15f, -0.5f, 0.8f);
     C.startSpeed = GetF("StartAnimationSpeed", 0.6f, 0.3f, 1.5f);
     C.releaseMs = (int)GetF("ReleaseAnimationMs", 350, 0, 1500);
 }
@@ -245,6 +245,7 @@ static void* g_clips[13];
 static bool IsEndClip(int i) { return i == 6 || i == 8; }
 static int g_transClip = -1; static u32 g_transUntil; static u32 g_endMid; static void* g_cleanPed; static u32 g_cleanUntil;
 static bool g_anchorOk; static Vec g_anchor;
+static float g_tPitch, g_tRoll, g_tTwist;   // inclinacao do tronco (rad)
 static bool g_ready, g_animReady, g_animTried;
 static int g_active = -1;
 static void* g_ped; static void* g_bike;
@@ -252,6 +253,7 @@ static bool g_neutral = true, g_moving;
 static float g_throttle, g_steer, g_ramp, g_pitch, g_visSteer, g_target, g_ticks;
 static float g_holdSide = -0.47f, g_holdFwd = 0.36f;
 static float g_lastLinkX, g_lastLinkY; static bool g_linked;
+static int g_tc[22] = {-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2,-2};
 static int g_curClip = -1; static u32 g_clipSince; static int g_turnState;
 static short g_rawX, g_rawY;
 static u32 g_lastToggle, g_nextDiag; static bool g_hadToggle;
@@ -347,7 +349,7 @@ static void Release(const char* reason)
             }
         }
     }
-    g_active = -1; g_ped = nullptr; g_bike = nullptr; g_neutral = true; g_moving = false; g_anchorOk = false; g_transClip = -1; g_transUntil = 0;
+    g_active = -1; g_ped = nullptr; g_bike = nullptr; g_neutral = true; g_moving = false; g_anchorOk = false; g_transClip = -1; g_transUntil = 0; g_tPitch = g_tRoll = g_tTwist = 0;
     g_visSteer = 0; g_target = 0; g_curClip = -1; g_throttle = g_steer = g_ramp = g_pitch = 0; g_linked = false; g_rawX = g_rawY = 0;
 }
 static bool IsHeld(void* v) { return g_ready && g_active >= 0 && v && v == g_bike && GetVeh(g_active) == v && ValidBike(v); }
@@ -492,6 +494,7 @@ static bool GetGrips(void* bike, Vec* right, Vec* left, Vec* fwd)
     return true;
 }
 static bool g_hbValid;
+static int TC(void* h, int slot, int tag) { int& c = g_tc[slot]; if (c == -2) c = BoneIdx(h, tag); return c; }
 static bool HandlebarY(void* bike, float* y)   // posicao Y do assento do ped (SEAT_FRONT do dff)
 {
     int model = AT(bike, F_MODEL, short);
@@ -529,7 +532,7 @@ static bool CorrectArm(void* h, float* mats, int n, int tag, Vec target, Vec fwd
 }
 DECL_HOOKv(PedRender, void* p)
 {
-    BoneSave backup[10]; int count = 0;
+    BoneSave backup[40]; int count = 0;
     if (g_ready && C.handIK && g_active >= 0 && p == g_ped && Matrix(p) && IsHeld(g_bike) && g_animReady)
     {
         void* c = Clump(p); void* h = c ? GetHier(c) : nullptr;
@@ -542,6 +545,30 @@ DECL_HOOKv(PedRender, void* p)
             {
                 Vec pp = Position(p); float* pm = Matrix(p); float er = -1, el = -1;
                 float blend = clamp(g_ticks / 24.0f, 0, 1);
+                {   // tronco: gira todos os ossos acima da coluna em torno da base da coluna
+                    static const int kUp[21] = {3, 4, 5, 6, 7, 8, 21, 22, 23, 24, 25, 26, 31, 32, 33, 34, 35, 36, 201, 301, 302};
+                    int pi_ = TC(h, 0, 2);
+                    if (pi_ >= 0 && pi_ < n)
+                    {
+                        Vec pivot = col3(mats + 16 * pi_, 12);
+                        if (finite3(pivot) && vlen(vsub(pivot, pp)) < 2.0f)
+                        {
+                            Vec rt = vunit(col3(pm, 0)), fw = vunit(col3(pm, 4)), up = vunit(col3(pm, 8));
+                            float a[3] = {-g_tPitch * blend, g_tRoll * blend, g_tTwist * blend};
+                            Vec ax[3] = {rt, fw, up};
+                            float* tb[21]; int tn = 0;
+                            for (int ti = 0; ti < 21; ti++) { int bi = TC(h, ti + 1, kUp[ti]); if (bi >= 0 && bi < n && tn < 21) tb[tn++] = mats + 16 * bi; }
+                            for (int i = 0; i < tn; i++) SaveBone(backup + count + i, tb[i]);
+                            for (int r = 0; r < 3; r++)
+                            {
+                                Rot rot{ax[r], cosf(a[r]), sinf(a[r])};
+                                for (int i = 0; i < tn; i++) transformBone(tb[i], rot, pivot, pivot);
+                            }
+                            for (int i = 0; i < tn; i++) RwMatUpdate(tb[i]);
+                            count += tn;
+                        }
+                    }
+                }
                 Vec pr = vadd(vmul(col3(pm, 0), 0.30f), Vec{0, 0, -1});
                 Vec pl = vadd(vmul(col3(pm, 0), -0.30f), Vec{0, 0, -1});
                 if (CorrectArm(h, mats, n, 22, r, f, pr, pp, backup + count, blend, &er)) count += 5;
@@ -556,7 +583,7 @@ DECL_HOOKv(PedRender, void* p)
         }
     }
     PedRender(p);
-    for (int i = 0; i < count; i++) RestoreBone(backup + i);
+    for (int i = count - 1; i >= 0; i--) RestoreBone(backup + i);
 }
 
 static bool Toggle(void* p)
@@ -594,7 +621,7 @@ static bool Toggle(void* p)
     g_active = GetVehRef(best); if (g_active < 0) { g_active = -1; return false; }
     g_ped = p; g_bike = best; g_neutral = true; g_moving = false; g_visSteer = 0; g_target = 0; g_curClip = -1; g_ticks = 0;
     g_throttle = g_steer = g_ramp = g_pitch = 0; g_linked = false; g_rawX = g_rawY = 0; g_nextDiag = 0; g_aiCount = g_brakeCount = g_pairSkipped = 0;
-    g_endUntil = 0; g_endMid = 0; g_cleanUntil = 0; g_anchorOk = false; g_transClip = -1; g_transUntil = 0; g_endPed = nullptr; g_gripBike = nullptr; for (int& bc : g_boneCache) bc = -2; g_hbValid = false; g_holdFwd = -0.05f;
+    g_endUntil = 0; g_endMid = 0; g_cleanUntil = 0; g_anchorOk = false; g_transClip = -1; g_transUntil = 0; g_endPed = nullptr; g_gripBike = nullptr; for (int& bc : g_boneCache) bc = -2; for (int& bc : g_tc) bc = -2; g_hbValid = false; g_holdFwd = -0.05f;
     if (!EnsureAnimations()) { Release("animation initialization failed"); return false; }
     AddMoving(best);
     Log("engaged bike ref=%d model=%d", g_active, (int)AT(best, F_MODEL, short));
@@ -647,7 +674,6 @@ static void Update()
     if (!(st[0] >= -256 && st[0] <= 256)) st[0] = 0;
     if (!(st[1] >= -256 && st[1] <= 256)) st[1] = 0;
     float sx = st[0], sy = st[1];
-    if (g_ticks < g_gate()) sx = sy = 0;
     float x = clamp(sx / 128.0f, -1, 1), y = clamp(-sy / 128.0f, -1, 1);
     float dead = C.deadzone * (g_neutral ? 1.0f : 0.75f);
     if (absf(x) < dead) x = 0; else x = (x > 0 ? 1 : -1) * (absf(x) - dead) / (1.0f - dead);
@@ -720,14 +746,30 @@ static void Update()
         LogV("balance upZ=%.3f rightZ=%.3f gap=%.3f,%.3f neutral=%d pairSkipped=%u ai=%u brakeCleared=%u visual=%.3f", (double)m[10], (double)m[2], (double)dx, (double)dy, (int)g_neutral, g_pairSkipped, g_aiCount, g_brakeCount, (double)g_visSteer);
         g_nextDiag = now + 1000u;
     }
-    // estabilizador de rolagem
+    // inclinacao da moto (para o lado do CJ, como na vida real; entra na curva junto com o guidao) e estabilizador de rolagem
     if (g_ticks >= 32.0f)
     {
+        float spf = clamp(absf(along0) / 0.02f, 0, 1);
+        float tgtZ = (g_neutral ? 0.04f : 0.075f) - 0.12f * g_steer * spf;   // rightZ>0 = inclina para a esquerda (lado do CJ)
+        tgtZ = clamp(tgtZ, -0.08f, 0.16f);
+        float err = tgtZ - m[2];
+        float dth = clamp(err * 0.10f * dt, -0.006f * dt, 0.006f * dt), sn = dth, cs = 1 - dth * dth * 0.5f;
+        if (absf(dth) > 0.00002f)
+        {
+            for (int j = 0; j < 3; j++) { float r = m[j], u = m[8 + j]; m[j] = r * cs + u * sn; m[8 + j] = u * cs - r * sn; }
+            MatUpdate(m); UpdateFrame(v);
+        }
         Vec* av = &AT(v, F_TURN, Vec);
-        float roll = av->x * fx + av->y * fy;
-        float goal = clamp(m[2] * 0.075f, -0.025f, 0.025f);
-        float ch = clamp((goal - roll) * clamp(0.22f * dt, 0, 0.7f), -0.012f, 0.012f);
-        av->x += fx * ch; av->y += fy * ch;
+        float roll = av->x * m[4] + av->y * m[5];
+        av->x -= m[4] * roll; av->y -= m[5] * roll;
+    }
+    {   // tronco do CJ: inclina para o guidao, acompanha a direcao e o esforco
+        float eff = clamp(absf(g_ramp), 0, 1), wm = clamp(500.0f / mass, 0.5f, 1.5f);
+        float tp = 0.05f + (g_ramp >= 0 ? 0.10f : 0.03f) * eff * clamp(1.6f - wm, 0.6f, 1.2f);
+        float tr = 0.05f + 0.10f * g_steer * eff;
+        float tw = -0.12f * g_steer;
+        float k = clamp(0.08f * dt, 0, 1);
+        g_tPitch += (tp - g_tPitch) * k; g_tRoll += (tr - g_tRoll) * k; g_tTwist += (tw - g_tTwist) * k;
     }
     AT(v, F_TURN, Vec).z = 0;
     // posiciona o CJ ao lado da moto, recuado em relacao ao guidao
@@ -749,8 +791,8 @@ static void Update()
     // pose
     int clip = 1; float spd = 1.0f;
     float al = vel->x * nfx + vel->y * nfy;
-    if (g_ticks < g_reachTicks()) { clip = 7; spd = g_ss(); }
-    else if (g_ticks < g_gate()) { clip = 0; spd = g_ss(); }
+    if (g_neutral && g_ticks < g_reachTicks()) { clip = 7; spd = g_ss(); }
+    else if (g_neutral && g_ticks < g_gate()) { clip = 0; spd = g_ss(); }
     else if (!g_neutral && al > 0.0025f && al < 0.012f && (absf(g_steer) > 0.5f || (g_turnState && absf(g_steer) > 0.28f))) { clip = g_steer < 0 ? 4 : 5; spd = 0.65f; g_turnState = 1; }
     else if (!g_neutral && absf(al) > 0.0025f) { clip = al > 0 ? 2 : 3; spd = clamp(absf(al) / (al > 0 ? 0.02f : 0.0125f), 0.15f, 1.3f); }
     if (clip < 4 || clip > 5) g_turnState = 0;
