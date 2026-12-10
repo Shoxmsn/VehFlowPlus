@@ -259,6 +259,8 @@ static int g_curClip = -1; static u32 g_clipSince; static int g_turnState;
 static short g_rawX, g_rawY;
 static u32 g_lastToggle, g_nextDiag; static bool g_hadToggle;
 static void* g_endPed; static u32 g_endUntil;
+static int g_relRef = -1; static void *g_relBike, *g_relPed; static u32 g_relUntil, g_relHold; static float g_relX, g_relY;   // apos soltar: moto fica parada onde esta
+static bool Settling(void* a, void* b) { return g_relUntil && ((a == g_relPed && b == g_relBike) || (a == g_relBike && b == g_relPed)); }
 static bool g_firstProcess;
 static u32 g_aiCount, g_brakeCount, g_pairSkipped;
 static u32 g_gripLog; static void* g_lastGripBike;
@@ -337,6 +339,7 @@ static void Release(const char* reason)
     if (g_active != -1)
     {
         Log("released: %s", reason);
+        if (g_bike && g_ped) { float* bm = Matrix(g_bike); g_relRef = g_active; g_relBike = g_bike; g_relPed = g_ped; g_relX = bm[12]; g_relY = bm[13]; g_relHold = Now() + 1800u; g_relUntil = Now() + 8000u; AT(g_bike, 0x800, u8) |= 1; }
         void* p = FindPlayerPed(-1);
         if (p && p == g_ped)
         {
@@ -401,11 +404,13 @@ static float Heading(float x, float y)
 DECL_HOOK(int, PedCollision, void* ped, void* other, void* pts)
 {
     if (g_ready && g_active >= 0 && ped == g_ped && other == g_bike && GetVeh(g_active) == other) { g_pairSkipped++; return 0; }
+    if (Settling(ped, other)) return 0;
     return PedCollision(ped, other, pts);
 }
 DECL_HOOK(int, BikeCollision, void* bike, void* other, void* pts)
 {
     if (g_ready && g_active >= 0 && bike == g_bike && other == g_ped && GetVeh(g_active) == bike) { g_pairSkipped++; return 0; }
+    if (Settling(bike, other)) return 0;
     return BikeCollision(bike, other, pts);
 }
 DECL_HOOK(bool, BikeAI, void* v, unsigned* flags)
@@ -620,6 +625,7 @@ static bool Toggle(void* p)
     }
     if (!best) { LogV("nenhuma moto parada elegivel ao lado do jogador"); return false; }
     g_active = GetVehRef(best); if (g_active < 0) { g_active = -1; return false; }
+    g_relUntil = 0;
     g_ped = p; g_bike = best; g_neutral = true; g_moving = false; g_visSteer = 0; g_target = 0; g_curClip = -1; g_ticks = 0;
     g_throttle = g_steer = g_ramp = g_pitch = 0; g_linked = false; g_rawX = g_rawY = 0; g_nextDiag = 0; g_aiCount = g_brakeCount = g_pairSkipped = 0;
     g_endUntil = 0; g_endMid = 0; g_endMid2 = 0; g_cleanUntil = 0; g_anchorOk = false; g_transClip = -1; g_transUntil = 0; g_endPed = nullptr; g_gripBike = nullptr; for (int& bc : g_boneCache) bc = -2; for (int& bc : g_tc) bc = -2; g_hbValid = false; g_holdFwd = -0.05f;
@@ -665,6 +671,23 @@ static void Update()
     {
         if ((int)(Now() - g_cleanUntil) >= 0) g_cleanUntil = 0;
         else { void* p = FindPlayerPed(-1); if (p && p == g_cleanPed && g_active < 0) FadeClips(p, true); }
+    }
+    if (g_relUntil)
+    {
+        void* rv = GetVeh(g_relRef);
+        if ((int)(Now() - g_relUntil) >= 0 || g_active >= 0 || rv != g_relBike || !ValidBike(rv)) g_relUntil = 0;
+        else
+        {
+            AT(rv, 0x800, u8) |= 1;   // pe de apoio do jogo
+            if ((int)(Now() - g_relHold) < 0)
+            {
+                Vec* rvel = &AT(rv, F_MOVE, Vec); rvel->x = 0; rvel->y = 0; AT(rv, F_TURN, Vec).z = 0;
+                float* rm = Matrix(rv); float ax = rm[12] - g_relX, ay = rm[13] - g_relY, d2 = ax * ax + ay * ay;
+                if (d2 > 0.0004f && d2 < 1.0f) { rm[12] = g_relX; rm[13] = g_relY; MatUpdate(rm); UpdateFrame(rv); }
+            }
+            void* rp = FindPlayerPed(-1);
+            if (rp && ValidPlayer(rp)) { Vec a = Position(rp), b = Position(rv); float dx = a.x - b.x, dy = a.y - b.y; if (dx * dx + dy * dy > 1.44f) g_relUntil = 0; }
+        }
     }
     if (!g_ready || g_active < 0) return;
     if (*(u8*)(base + D_PAUSE_USER) || *(u8*)(base + D_PAUSE_CODE)) return;
