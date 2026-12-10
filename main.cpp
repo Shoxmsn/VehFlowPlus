@@ -153,8 +153,8 @@ static float GetF(const char* key, float def, float lo, float hi)
 }
 
 struct Cfg {
-    int releaseMs = 350; float startSpeed = 0.6f; float pedFwd = 0.20f; float barDir = 1.0f; int enabled = 1, customVeh = 1, quad = 1, ignoreWeight = 1, ignoreGravity = 1, handIK = 1, fixShoulders = 1, fixShadow = 1;
-    float fwdMul = 1, revMul = 1, weightInf = 1, uphill = 1, downhill = 1, steerSens = 1, deadzone = 0.2f;
+    int releaseMs = 350; float startSpeed = 0.6f; float pedFwd = 0.20f; float barDir = 1.0f; int enabled = 1, customVeh = 1, quad = 1, ignoreWeight = 0, ignoreGravity = 1, handIK = 1, fixShoulders = 1, fixShadow = 1;
+    float fwdMul = 1, revMul = 1, weightInf = 1.4f, uphill = 1, downhill = 1, steerSens = 1, deadzone = 0.2f;
 } C;
 
 static void LoadCfg()
@@ -165,11 +165,11 @@ static void LoadCfg()
     C.enabled = GetBool("Enabled", 1);
     C.customVeh = GetBool("EnableCustomVehicles", 1);
     C.quad = GetBool("EnableQuadbike", 1);
-    C.ignoreWeight = GetBool("IgnoreBikeWeight", 1);
+    C.ignoreWeight = GetBool("IgnoreBikeWeight", 0);
     C.ignoreGravity = GetBool("IgnoreGravity", 1);
     C.fwdMul = GetF("ForwardSpeedMultiplier", 1, 0.5f, 1.5f);
     C.revMul = GetF("ReverseSpeedMultiplier", 1, 0.5f, 1.5f);
-    C.weightInf = GetF("WeightInfluence", 1, 0, 2);
+    C.weightInf = GetF("WeightInfluence", 1.4f, 0, 2);
     C.uphill = GetF("UphillResistance", 1, 0, 2);
     C.downhill = GetF("DownhillAssistance", 1, 0, 2);
     C.steerSens = GetF("SteeringSensitivity", 1, 0.5f, 1.5f);
@@ -230,7 +230,9 @@ static float root(float x) { return sqrtf(x); }
 static float sq(float x) { return x * x; }
 #include "grip_ik.h"
 
-static float g_gate() { return fminf(48.0f / C.startSpeed, 64.0f); }
+static float g_ss() { return C.startSpeed / 0.6f; }
+static float g_reachTicks() { return 55.0f / g_ss(); }
+static float g_gate() { return fminf(g_reachTicks() + 30.0f / g_ss(), 130.0f); }
 static u32 Now() { return *(u32*)(base + D_TIME_MS); }
 static float* Matrix(void* e) { return AT(e, F_MAT, float*); }
 static Vec Position(void* e) { float* m = Matrix(e); return m ? Vec{m[12], m[13], m[14]} : AT(e, F_SIMPOS, Vec); }
@@ -238,8 +240,11 @@ static Vec Velocity(void* e) { return AT(e, F_MOVE, Vec); }
 static void* Clump(void* p) { return p ? AT(p, F_RWOBJ, void*) : nullptr; }
 
 // ---------------------------------------------------------------- estado
-static const char* kClip[7] = {"push_start", "push_idle", "push_walk", "push_back", "push_left", "push_right", "push_end"};
-static void* g_clips[7];
+static const char* kClip[13] = {"push_start", "push_idle", "push_walk", "push_back", "push_left", "push_right", "push_end", "push_reach", "push_leave", "push_lin_l", "push_lin_r", "push_lout_l", "push_lout_r"};
+static void* g_clips[13];
+static bool IsEndClip(int i) { return i == 6 || i == 8; }
+static int g_transClip = -1; static u32 g_transUntil; static u32 g_endMid; static void* g_cleanPed; static u32 g_cleanUntil;
+static bool g_anchorOk; static Vec g_anchor;
 static bool g_ready, g_animReady, g_animTried;
 static int g_active = -1;
 static void* g_ped; static void* g_bike;
@@ -286,29 +291,38 @@ static bool EnsureAnimations()
     }
     if (!b || !AT(b, 0x10, u8)) { Log("ERROR IFP: bloco nao carregou"); return false; }
     int first = AT(b, 0x14, int), count = AT(b, 0x18, int);
-    if (first < 0 || count != 7 || first + count > 2500) { Log("ERROR IFP: bloco invalido (%d,%d)", first, count); return false; }
-    for (int i = 0; i < 7; i++) if (!(g_clips[i] = GetAnim(kClip[i], b))) { Log("ERROR IFP: falta o clipe %s", kClip[i]); return false; }
+    if (first < 0 || count != 13 || first + count > 2500) { Log("ERROR IFP: bloco invalido (%d,%d)", first, count); return false; }
+    for (int i = 0; i < 13; i++) if (!(g_clips[i] = GetAnim(kClip[i], b))) { Log("ERROR IFP: falta o clipe %s", kClip[i]); return false; }
     int idx = GetBlockIdx("bikepush"); if (idx < 0 || idx >= 180) return false;
-    AddBlockRef(idx); g_animReady = true; Log("IFP carregado: 7 clipes, bloco=%d", idx); return true;
+    AddBlockRef(idx); g_animReady = true; Log("IFP carregado: 13 clipes, bloco=%d", idx); return true;
 }
-static void FadeClips(void* p, bool includeEnd)
+static int FadeClips(void* p, bool includeEnd)
 {
-    void* c = Clump(p); if (!g_animReady || !c || !ClumpReady(c)) return;
-    int n = 0;
-    for (void* a = FirstAssoc(c); a && n < 64; a = NextAssoc(a), n++)
+    void* c = Clump(p); if (!g_animReady || !c || !ClumpReady(c)) return 0;
+    int n = 0, k = 0;
+    for (void* a = FirstAssoc(c); a && k < 64; a = NextAssoc(a), k++)
     {   // todas as copias dos nossos clipes (podem existir duplicadas)
         void* h = AT(a, 0x28, void*);
-        for (int i = 0; i < (includeEnd ? 7 : 6); i++)
-            if (h == g_clips[i]) { AT(a, F_ASSOC_FLAGS, unsigned short) |= 4; SetBlendTo(a, 0.0f, 8.0f); break; }
+        for (int i = 0; i < 13; i++)
+            if (h == g_clips[i] && (includeEnd || !IsEndClip(i))) { AT(a, F_ASSOC_FLAGS, unsigned short) |= 4; SetBlendTo(a, 0.0f, 8.0f); n++; break; }
     }
+    return n;
+}
+static void* FindByHier(void* c, void* h)
+{
+    int k = 0;
+    for (void* a = FirstAssoc(c); a && k < 64; a = NextAssoc(a), k++)
+        if (AT(a, 0x28, void*) == h && AT(a, F_ASSOC_DELTA, float) >= -0.01f) return a;
+    return nullptr;
 }
 static void Pose(void* p, int clip, float speed)
 {
     void* c = Clump(p); if (!g_animReady || !c || !ClumpReady(c)) return;
-    void* a = GetAssoc(c, kClip[clip]);
-    if (clip != g_curClip || !a || AT(a, F_ASSOC_DELTA, float) < -0.01f)
+    void* a = FindByHier(c, g_clips[clip]);
+    if (clip != g_curClip || !a)
     {
-        a = BlendAnim(c, g_clips[clip], clip == 0 ? 1 : 3, 8.0f);
+        bool once = (clip == 0 || clip == 7 || clip >= 9);
+        a = BlendAnim(c, g_clips[clip], once ? 1 : 3, 8.0f);
         if (!a) { Log("ERROR nao consegui misturar %s", kClip[clip]); return; }
         if (g_curClip != clip) LogV("animacao %s", kClip[clip]);
         g_curClip = clip;
@@ -326,13 +340,14 @@ static void Release(const char* reason)
             FadeClips(p, false);
             if (!strcmp(reason, "input") && g_animReady && Clump(p) && ClumpReady(Clump(p)))
             {
-                if (C.releaseMs > 0) BlendAnim(Clump(p), g_clips[6], 1, 8.0f);   // push_end (sem congelar o ultimo quadro)
-                LogV("animacao push_end");
-                g_endPed = p; g_endUntil = Now() + (u32)(C.releaseMs > 0 ? C.releaseMs : 1);
+                float sc = C.releaseMs > 0 ? C.releaseMs / 350.0f : 0.0f;
+                if (sc > 0) { BlendAnim(Clump(p), g_clips[8], 1, 8.0f); g_endMid = Now() + (u32)(650 * sc); }   // push_leave -> push_end
+                LogV("animacao push_leave");
+                g_endPed = p; g_endUntil = Now() + (u32)(sc > 0 ? 1350 * sc : 1);
             }
         }
     }
-    g_active = -1; g_ped = nullptr; g_bike = nullptr; g_neutral = true; g_moving = false;
+    g_active = -1; g_ped = nullptr; g_bike = nullptr; g_neutral = true; g_moving = false; g_anchorOk = false; g_transClip = -1; g_transUntil = 0;
     g_visSteer = 0; g_target = 0; g_curClip = -1; g_throttle = g_steer = g_ramp = g_pitch = 0; g_linked = false; g_rawX = g_rawY = 0;
 }
 static bool IsHeld(void* v) { return g_ready && g_active >= 0 && v && v == g_bike && GetVeh(g_active) == v && ValidBike(v); }
@@ -350,8 +365,8 @@ static void DriveCommand(float x, float y, float dt, float* yaw)
 struct Effort { float accel, maxFwd, maxRev, cap; };
 static Effort PushEffort(float mass, float pitch, float throttle)
 {
-    float m = clamp(500.0f / mass, 0.4f, 1.5f);
-    if (C.weightInf != 1.0f) m = clamp((m - 1) * C.weightInf + 1, 0.3f, 1.7f);
+    float m = clamp(powf(500.0f / mass, 1.5f), 0.35f, 1.5f);
+    if (C.weightInf != 1.0f) m = clamp((m - 1) * C.weightInf + 1, 0.25f, 1.7f);
     if (C.ignoreWeight) m = 1.0f;
     float g = (C.ignoreGravity || throttle < 0) ? 0.0f : clamp(throttle < 0 ? -pitch : pitch, -0.6f, 0.6f);
     float inv = 1.0f / m;
@@ -365,7 +380,7 @@ static Effort PushEffort(float mass, float pitch, float throttle)
     Effort e;
     e.accel = 0.115f * m * fwdSlope;
     e.maxFwd = 0.026f * sp * C.fwdMul;
-    e.maxRev = 0.026f * sp * C.revMul;   // re sem limite de inclinacao
+    e.maxRev = 0.026f * 0.5f * sp * C.revMul;   // re: metade da frente, sem limite de inclinacao
     e.cap = 0.02f * m * boost;
     return e;
 }
@@ -579,7 +594,7 @@ static bool Toggle(void* p)
     g_active = GetVehRef(best); if (g_active < 0) { g_active = -1; return false; }
     g_ped = p; g_bike = best; g_neutral = true; g_moving = false; g_visSteer = 0; g_target = 0; g_curClip = -1; g_ticks = 0;
     g_throttle = g_steer = g_ramp = g_pitch = 0; g_linked = false; g_rawX = g_rawY = 0; g_nextDiag = 0; g_aiCount = g_brakeCount = g_pairSkipped = 0;
-    g_endUntil = 0; g_endPed = nullptr; g_gripBike = nullptr; for (int& bc : g_boneCache) bc = -2; g_hbValid = false; g_holdFwd = -0.05f;
+    g_endUntil = 0; g_endMid = 0; g_cleanUntil = 0; g_anchorOk = false; g_transClip = -1; g_transUntil = 0; g_endPed = nullptr; g_gripBike = nullptr; for (int& bc : g_boneCache) bc = -2; g_hbValid = false; g_holdFwd = -0.05f;
     if (!EnsureAnimations()) { Release("animation initialization failed"); return false; }
     AddMoving(best);
     Log("engaged bike ref=%d model=%d", g_active, (int)AT(best, F_MODEL, short));
@@ -597,11 +612,24 @@ DECL_HOOK(bool, Duck, void* pad, void* p)
 
 static void Update()
 {
+    if (g_endMid && (int)(Now() - g_endMid) >= 0)
+    {
+        void* p = FindPlayerPed(-1);
+        if (p && p == g_endPed && g_animReady && ClumpReady(Clump(p))) { BlendAnim(Clump(p), g_clips[6], 1, 8.0f); LogV("animacao push_end"); }
+        g_endMid = 0;
+    }
     if (g_endUntil && (int)(Now() - g_endUntil) >= 0)
     {
         void* p = FindPlayerPed(-1);
-        if (p && p == g_endPed) FadeClips(p, true);
+        int n = 0; if (p && p == g_endPed) n = FadeClips(p, true);
+        LogV("limpeza final: %d animacoes do mod em fade", n);
+        g_cleanPed = g_endPed; g_cleanUntil = Now() + 800u;
         g_endUntil = 0; g_endPed = nullptr;
+    }
+    if (g_cleanUntil)
+    {
+        if ((int)(Now() - g_cleanUntil) >= 0) g_cleanUntil = 0;
+        else { void* p = FindPlayerPed(-1); if (p && p == g_cleanPed && g_active < 0) FadeClips(p, true); }
     }
     if (!g_ready || g_active < 0) return;
     if (*(u8*)(base + D_PAUSE_USER) || *(u8*)(base + D_PAUSE_CODE)) return;
@@ -626,6 +654,13 @@ static void Update()
     if (absf(y) < 0.08f) y = 0;   // faixa estreita no eixo horizontal: so vira o guidao
     else { float mg = root(x * x + y * y); if (mg > 1) mg = 1; y = (y > 0 ? 1 : -1) * mg; }   // metade de cima = frente, de baixo = re; velocidade pela intensidade
     g_neutral = (y == 0);
+    if (!g_neutral) g_anchorOk = false;
+    else if (!g_anchorOk) { g_anchor = bp; g_anchorOk = true; }
+    else
+    {   // moto parada fica onde esta: desfaz qualquer empurrao/deslocamento
+        float ax = bp.x - g_anchor.x, ay = bp.y - g_anchor.y, d2 = ax * ax + ay * ay;
+        if (d2 > 0.00004f && d2 < 1.0f) { m[12] = g_anchor.x; m[13] = g_anchor.y; MatUpdate(m); UpdateFrame(v); bp.x = g_anchor.x; bp.y = g_anchor.y; dx = pp.x - bp.x; dy = pp.y - bp.y; }
+    }
     float fx = m[4], fy = m[5], rx = m[0], ry = m[1];
     float len2 = fx * fx + fy * fy; if (len2 < 0.4f) { Release("bike tilted"); return; }
     x = clamp(x * C.steerSens, -1, 1);
@@ -666,13 +701,13 @@ static void Update()
         float along = vel->x * nfx + vel->y * nfy;
         if (!(tgt * along > 0 && absf(along) >= 0.45f * absf(tgt)))
         {
-            float f = tgt < 0 ? 0.95f : 0.65f; vel->x = f * vx; vel->y = f * vy;
+            float f = (tgt < 0 ? 0.6f : 0.65f) * clamp(e.cap / 0.02f, 0.35f, 1.0f); vel->x = f * vx; vel->y = f * vy;
         }
     }
     else { vel->x = 0; vel->y = 0; }
     { // remove 75% do deslize lateral
         float lat = vel->x * nfy - vel->y * nfx;
-        vel->x -= 0.75f * lat * nfy; vel->y += 0.75f * lat * nfx;
+        vel->x -= 0.92f * lat * nfy; vel->y += 0.92f * lat * nfx;
     }
     u32 now = Now(); int gear = (y > 0) - (y < 0);
     static int lastGear = 0;
@@ -712,12 +747,27 @@ static void Update()
     // pose
     int clip = 1; float spd = 1.0f;
     float al = vel->x * nfx + vel->y * nfy;
-    if (g_ticks < g_gate()) { clip = 0; spd = C.startSpeed; }
+    if (g_ticks < g_reachTicks()) { clip = 7; spd = g_ss(); }
+    else if (g_ticks < g_gate()) { clip = 0; spd = g_ss(); }
     else if (!g_neutral && al > 0.0025f && (absf(g_steer) > 0.5f || (g_turnState && absf(g_steer) > 0.28f))) { clip = g_steer < 0 ? 4 : 5; spd = 0.65f; g_turnState = 1; }
     else if (!g_neutral && absf(al) > 0.0025f) { clip = al > 0 ? 2 : 3; spd = clamp(absf(al) / (al > 0 ? 0.02f : 0.016f), 0.15f, 1.3f); }
     if (clip < 4 || clip > 5) g_turnState = 0;
     // tempo minimo de 450 ms entre clipes de andar/virar (evita piscar)
-    if (clip != g_curClip && g_curClip >= 2 && clip >= 2 && (int)(Now() - g_clipSince) < 450) clip = g_curClip;
+    bool inTrans = g_transClip >= 0 && (int)(Now() - g_transUntil) < 0;
+    if (!inTrans) g_transClip = -1;
+    if (inTrans) { clip = g_transClip; spd = 0.85f; }
+    else
+    {
+        if (clip != g_curClip && g_curClip >= 2 && g_curClip <= 5 && clip >= 2 && (int)(Now() - g_clipSince) < 450) clip = g_curClip;
+        if (clip != g_curClip && g_curClip >= 1 && g_curClip <= 5)
+        {   // transicoes: entrar/sair da inclinacao
+            int tc = -1;
+            if ((clip == 4 || clip == 5) && g_curClip != 4 && g_curClip != 5) tc = clip == 4 ? 9 : 10;
+            else if ((g_curClip == 4 || g_curClip == 5) && clip != 4 && clip != 5) tc = g_curClip == 4 ? 11 : 12;
+            else if ((g_curClip == 4 && clip == 5) || (g_curClip == 5 && clip == 4)) tc = g_curClip == 4 ? 11 : 12;
+            if (tc >= 0) { g_transClip = tc; g_transUntil = Now() + 480u; clip = tc; spd = 0.85f; }
+        }
+    }
     if (clip != g_curClip) g_clipSince = Now();
     Pose(p, clip, spd);
 }
