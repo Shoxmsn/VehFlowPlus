@@ -231,7 +231,8 @@ static float sq(float x) { return x * x; }
 #include "grip_ik.h"
 
 static float g_ss() { return C.startSpeed / 0.6f; }
-static float g_reachTicks() { return 55.0f / g_ss(); }
+static float g_stepTicks() { return 40.0f / g_ss(); }
+static float g_reachTicks() { return g_stepTicks() + 55.0f / g_ss(); }
 static float g_gate() { return fminf(g_reachTicks() + 30.0f / g_ss(), 130.0f); }
 static u32 Now() { return *(u32*)(base + D_TIME_MS); }
 static float* Matrix(void* e) { return AT(e, F_MAT, float*); }
@@ -240,10 +241,10 @@ static Vec Velocity(void* e) { return AT(e, F_MOVE, Vec); }
 static void* Clump(void* p) { return p ? AT(p, F_RWOBJ, void*) : nullptr; }
 
 // ---------------------------------------------------------------- estado
-static const char* kClip[13] = {"push_start", "push_idle", "push_walk", "push_back", "push_left", "push_right", "push_end", "push_reach", "push_leave", "push_lin_l", "push_lin_r", "push_lout_l", "push_lout_r"};
-static void* g_clips[13];
-static bool IsEndClip(int i) { return i == 6 || i == 8; }
-static int g_transClip = -1; static u32 g_transUntil; static u32 g_endMid; static void* g_cleanPed; static u32 g_cleanUntil;
+static const char* kClip[17] = {"push_start", "push_idle", "push_walk", "push_back", "push_left", "push_right", "push_end", "push_reach", "push_leave", "push_lin_l", "push_lin_r", "push_lout_l", "push_lout_r", "push_step_in", "push_exit_step", "push_walkin", "push_walkout"};
+static void* g_clips[17];
+static bool IsEndClip(int i) { return i == 6 || i == 8 || i == 14; }
+static int g_transClip = -1; static u32 g_transUntil; static u32 g_endMid, g_endMid2; static void* g_cleanPed; static u32 g_cleanUntil;
 static bool g_anchorOk; static Vec g_anchor;
 static float g_tPitch, g_tRoll, g_tTwist;   // inclinacao do tronco (rad)
 static bool g_ready, g_animReady, g_animTried;
@@ -293,10 +294,10 @@ static bool EnsureAnimations()
     }
     if (!b || !AT(b, 0x10, u8)) { Log("ERROR IFP: bloco nao carregou"); return false; }
     int first = AT(b, 0x14, int), count = AT(b, 0x18, int);
-    if (first < 0 || count != 13 || first + count > 2500) { Log("ERROR IFP: bloco invalido (%d,%d)", first, count); return false; }
-    for (int i = 0; i < 13; i++) if (!(g_clips[i] = GetAnim(kClip[i], b))) { Log("ERROR IFP: falta o clipe %s", kClip[i]); return false; }
+    if (first < 0 || count != 17 || first + count > 2500) { Log("ERROR IFP: bloco invalido (%d,%d)", first, count); return false; }
+    for (int i = 0; i < 17; i++) if (!(g_clips[i] = GetAnim(kClip[i], b))) { Log("ERROR IFP: falta o clipe %s", kClip[i]); return false; }
     int idx = GetBlockIdx("bikepush"); if (idx < 0 || idx >= 180) return false;
-    AddBlockRef(idx); g_animReady = true; Log("IFP carregado: 13 clipes, bloco=%d", idx); return true;
+    AddBlockRef(idx); g_animReady = true; Log("IFP carregado: 17 clipes, bloco=%d", idx); return true;
 }
 static int FadeClips(void* p, bool includeEnd)
 {
@@ -305,7 +306,7 @@ static int FadeClips(void* p, bool includeEnd)
     for (void* a = FirstAssoc(c); a && k < 64; a = NextAssoc(a), k++)
     {   // todas as copias dos nossos clipes (podem existir duplicadas)
         void* h = AT(a, 0x28, void*);
-        for (int i = 0; i < 13; i++)
+        for (int i = 0; i < 17; i++)
             if (h == g_clips[i] && (includeEnd || !IsEndClip(i))) { AT(a, F_ASSOC_FLAGS, unsigned short) |= 4; SetBlendTo(a, 0.0f, 8.0f); n++; break; }
     }
     return n;
@@ -343,9 +344,9 @@ static void Release(const char* reason)
             if (!strcmp(reason, "input") && g_animReady && Clump(p) && ClumpReady(Clump(p)))
             {
                 float sc = C.releaseMs > 0 ? C.releaseMs / 350.0f : 0.0f;
-                if (sc > 0) { BlendAnim(Clump(p), g_clips[8], 1, 8.0f); g_endMid = Now() + (u32)(650 * sc); }   // push_leave -> push_end
+                if (sc > 0) { BlendAnim(Clump(p), g_clips[8], 1, 8.0f); g_endMid = Now() + (u32)(650 * sc); g_endMid2 = Now() + (u32)(1350 * sc); }   // push_leave -> push_end -> push_exit_step
                 LogV("animacao push_leave");
-                g_endPed = p; g_endUntil = Now() + (u32)(sc > 0 ? 1350 * sc : 1);
+                g_endPed = p; g_endUntil = Now() + (u32)(sc > 0 ? 2150 * sc : 1);
             }
         }
     }
@@ -418,7 +419,7 @@ DECL_HOOK(bool, BikeAI, void* v, unsigned* flags)
         if (g_moving)
         {
             if (*brake > 0 || (*vf & 0x20)) g_brakeCount++;
-            *gas = 0; *brake = 0; *vf &= ~0x20;
+            *gas = 0; *brake = 0; *vf &= ~0x20; AT(v, 0x800, u8) &= ~1;
         }
         AT(v, F_STEER, float) = 0;
     }
@@ -621,7 +622,7 @@ static bool Toggle(void* p)
     g_active = GetVehRef(best); if (g_active < 0) { g_active = -1; return false; }
     g_ped = p; g_bike = best; g_neutral = true; g_moving = false; g_visSteer = 0; g_target = 0; g_curClip = -1; g_ticks = 0;
     g_throttle = g_steer = g_ramp = g_pitch = 0; g_linked = false; g_rawX = g_rawY = 0; g_nextDiag = 0; g_aiCount = g_brakeCount = g_pairSkipped = 0;
-    g_endUntil = 0; g_endMid = 0; g_cleanUntil = 0; g_anchorOk = false; g_transClip = -1; g_transUntil = 0; g_endPed = nullptr; g_gripBike = nullptr; for (int& bc : g_boneCache) bc = -2; for (int& bc : g_tc) bc = -2; g_hbValid = false; g_holdFwd = -0.05f;
+    g_endUntil = 0; g_endMid = 0; g_endMid2 = 0; g_cleanUntil = 0; g_anchorOk = false; g_transClip = -1; g_transUntil = 0; g_endPed = nullptr; g_gripBike = nullptr; for (int& bc : g_boneCache) bc = -2; for (int& bc : g_tc) bc = -2; g_hbValid = false; g_holdFwd = -0.05f;
     if (!EnsureAnimations()) { Release("animation initialization failed"); return false; }
     AddMoving(best);
     Log("engaged bike ref=%d model=%d", g_active, (int)AT(best, F_MODEL, short));
@@ -645,6 +646,12 @@ static void Update()
         void* p = FindPlayerPed(-1);
         if (p && p == g_endPed && g_animReady && ClumpReady(Clump(p))) { BlendAnim(Clump(p), g_clips[6], 1, 8.0f); LogV("animacao push_end"); }
         g_endMid = 0;
+    }
+    if (g_endMid2 && (int)(Now() - g_endMid2) >= 0)
+    {
+        void* p = FindPlayerPed(-1);
+        if (p && p == g_endPed && g_animReady && ClumpReady(Clump(p))) { BlendAnim(Clump(p), g_clips[14], 1, 8.0f); LogV("animacao push_exit_step"); }
+        g_endMid2 = 0;
     }
     if (g_endUntil && (int)(Now() - g_endUntil) >= 0)
     {
@@ -681,12 +688,13 @@ static void Update()
     if (absf(y) < 0.08f) y = 0;   // faixa estreita no eixo horizontal: so vira o guidao
     else { float mg = root(x * x + y * y); if (mg > 1) mg = 1; y = (y > 0 ? 1 : -1) * mg; }   // metade de cima = frente, de baixo = re; velocidade pela intensidade
     g_neutral = (y == 0);
+    { u8* bf = &AT(v, 0x800, u8); if (g_neutral) *bf |= 1; else *bf &= ~1; }   // parada: pe de apoio do jogo (inclinacao padrao); empurrando: sem pe de apoio
     if (!g_neutral) g_anchorOk = false;
     else if (!g_anchorOk) { g_anchor = bp; g_anchorOk = true; }
     else
     {   // moto parada fica onde esta: desfaz qualquer empurrao/deslocamento
         float ax = bp.x - g_anchor.x, ay = bp.y - g_anchor.y, d2 = ax * ax + ay * ay;
-        if (d2 > 0.00004f && d2 < 1.0f) { m[12] = g_anchor.x; m[13] = g_anchor.y; MatUpdate(m); UpdateFrame(v); bp.x = g_anchor.x; bp.y = g_anchor.y; dx = pp.x - bp.x; dy = pp.y - bp.y; }
+        if (d2 > 0.0016f && d2 < 1.0f) { m[12] = g_anchor.x; m[13] = g_anchor.y; MatUpdate(m); UpdateFrame(v); bp.x = g_anchor.x; bp.y = g_anchor.y; dx = pp.x - bp.x; dy = pp.y - bp.y; }
     }
     float fx = m[4], fy = m[5], rx = m[0], ry = m[1];
     float len2 = fx * fx + fy * fy; if (len2 < 0.4f) { Release("bike tilted"); return; }
@@ -747,7 +755,7 @@ static void Update()
         g_nextDiag = now + 1000u;
     }
     // inclinacao da moto (para o lado do CJ, como na vida real; entra na curva junto com o guidao) e estabilizador de rolagem
-    if (g_ticks >= 32.0f)
+    if (!g_neutral && g_ticks >= 8.0f)
     {
         float spf = clamp(absf(along0) / 0.02f, 0, 1);
         float tgtZ = (g_neutral ? 0.04f : 0.075f) - 0.12f * g_steer * spf;   // rightZ>0 = inclina para a esquerda (lado do CJ)
@@ -791,7 +799,8 @@ static void Update()
     // pose
     int clip = 1; float spd = 1.0f;
     float al = vel->x * nfx + vel->y * nfy;
-    if (g_neutral && g_ticks < g_reachTicks()) { clip = 7; spd = g_ss(); }
+    if (g_neutral && g_ticks < g_stepTicks()) { clip = 13; spd = g_ss(); }
+    else if (g_neutral && g_ticks < g_reachTicks()) { clip = 7; spd = g_ss(); }
     else if (g_neutral && g_ticks < g_gate()) { clip = 0; spd = g_ss(); }
     else if (!g_neutral && al > 0.0025f && al < 0.012f && (absf(g_steer) > 0.5f || (g_turnState && absf(g_steer) > 0.28f))) { clip = g_steer < 0 ? 4 : 5; spd = 0.65f; g_turnState = 1; }
     else if (!g_neutral && absf(al) > 0.0025f) { clip = al > 0 ? 2 : 3; spd = clamp(absf(al) / (al > 0 ? 0.02f : 0.0125f), 0.15f, 1.3f); }
@@ -806,7 +815,9 @@ static void Update()
         if (clip != g_curClip && g_curClip >= 1 && g_curClip <= 5)
         {   // transicoes: entrar/sair da inclinacao
             int tc = -1;
-            if ((clip == 4 || clip == 5) && g_curClip != 4 && g_curClip != 5) tc = clip == 4 ? 9 : 10;
+            if (g_curClip == 1 && clip == 2) tc = 15;
+            else if ((g_curClip == 2 || g_curClip == 3) && clip == 1) tc = 16;
+            else            if ((clip == 4 || clip == 5) && g_curClip != 4 && g_curClip != 5) tc = clip == 4 ? 9 : 10;
             else if ((g_curClip == 4 || g_curClip == 5) && clip != 4 && clip != 5) tc = g_curClip == 4 ? 11 : 12;
             else if ((g_curClip == 4 && clip == 5) || (g_curClip == 5 && clip == 4)) tc = g_curClip == 4 ? 11 : 12;
             if (tc >= 0) { g_transClip = tc; g_transUntil = Now() + 480u; clip = tc; spd = 0.85f; }
