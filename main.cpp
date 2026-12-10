@@ -353,14 +353,14 @@ static void Release(const char* reason)
 static bool IsHeld(void* v) { return g_ready && g_active >= 0 && v && v == g_bike && GetVeh(g_active) == v && ValidBike(v); }
 
 // ---------------------------------------------------------------- fisica (VehFlow+ 0.64)
-static void DriveCommand(float x, float y, float dt, float* yaw)
+static void DriveCommand(float x, float y, float dt, float along, float* yaw)
 {
     if (y == 0) { g_throttle = 0; g_steer = x; *yaw = 0; return; }   // parado: so o guidao acompanha o analogico
     if (g_throttle * y < 0) g_throttle = 0;
     g_throttle += clamp(y - g_throttle, -0.075f * dt, 0.075f * dt);
     g_steer += clamp(x - g_steer, -0.16f * dt, 0.16f * dt);
     if (x == 0) g_steer = 0;
-    *yaw = (y > 0 ? -g_steer : g_steer) * 0.021f * dt * clamp(absf(g_throttle) * 2.0f, 0, 1);
+    *yaw = clamp(-g_steer * along * dt * 0.45f, -0.02f, 0.02f);   // curva proporcional a velocidade real (raio ~3 m)
 }
 struct Effort { float accel, maxFwd, maxRev, cap; };
 static Effort PushEffort(float mass, float pitch, float throttle)
@@ -598,6 +598,7 @@ static bool Toggle(void* p)
     if (!EnsureAnimations()) { Release("animation initialization failed"); return false; }
     AddMoving(best);
     Log("engaged bike ref=%d model=%d", g_active, (int)AT(best, F_MODEL, short));
+    { float ms = AT(best, F_MASS, float); Effort ef = PushEffort(ms, 0, 1); LogV("peso: massa=%.0f accel=%.4f maxFrente=%.4f maxRe=%.4f forcaMax=%.4f", (double)ms, (double)ef.accel, (double)ef.maxFwd, (double)ef.maxRev, (double)ef.cap); }
     return true;
 }
 DECL_HOOK(bool, Duck, void* pad, void* p)
@@ -664,7 +665,8 @@ static void Update()
     float fx = m[4], fy = m[5], rx = m[0], ry = m[1];
     float len2 = fx * fx + fy * fy; if (len2 < 0.4f) { Release("bike tilted"); return; }
     x = clamp(x * C.steerSens, -1, 1);
-    float yaw = 0; DriveCommand(x, y, dt, &yaw);
+    float along0 = (bv.x * fx + bv.y * fy) / root(len2);
+    float yaw = 0; DriveCommand(x, y, dt, along0, &yaw);
     g_pitch += (clamp(m[6], -0.6f, 0.6f) - g_pitch) * clamp(dt * 0.14f, 0, 1);
     Effort e = PushEffort(mass, g_pitch, y);
     float ramp = 0;
@@ -701,7 +703,7 @@ static void Update()
         float along = vel->x * nfx + vel->y * nfy;
         if (!(tgt * along > 0 && absf(along) >= 0.45f * absf(tgt)))
         {
-            float f = (tgt < 0 ? 0.6f : 0.65f) * clamp(e.cap / 0.02f, 0.35f, 1.0f); vel->x = f * vx; vel->y = f * vy;
+            float f = (tgt < 0 ? 0.6f : 0.65f) * clamp(e.cap / 0.02f, 0.6f, 1.0f); vel->x = f * vx; vel->y = f * vy;
         }
     }
     else { vel->x = 0; vel->y = 0; }
@@ -749,8 +751,8 @@ static void Update()
     float al = vel->x * nfx + vel->y * nfy;
     if (g_ticks < g_reachTicks()) { clip = 7; spd = g_ss(); }
     else if (g_ticks < g_gate()) { clip = 0; spd = g_ss(); }
-    else if (!g_neutral && al > 0.0025f && (absf(g_steer) > 0.5f || (g_turnState && absf(g_steer) > 0.28f))) { clip = g_steer < 0 ? 4 : 5; spd = 0.65f; g_turnState = 1; }
-    else if (!g_neutral && absf(al) > 0.0025f) { clip = al > 0 ? 2 : 3; spd = clamp(absf(al) / (al > 0 ? 0.02f : 0.016f), 0.15f, 1.3f); }
+    else if (!g_neutral && al > 0.0025f && al < 0.012f && (absf(g_steer) > 0.5f || (g_turnState && absf(g_steer) > 0.28f))) { clip = g_steer < 0 ? 4 : 5; spd = 0.65f; g_turnState = 1; }
+    else if (!g_neutral && absf(al) > 0.0025f) { clip = al > 0 ? 2 : 3; spd = clamp(absf(al) / (al > 0 ? 0.02f : 0.0125f), 0.15f, 1.3f); }
     if (clip < 4 || clip > 5) g_turnState = 0;
     // tempo minimo de 450 ms entre clipes de andar/virar (evita piscar)
     bool inTrans = g_transClip >= 0 && (int)(Now() - g_transUntil) < 0;
