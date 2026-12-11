@@ -656,7 +656,7 @@ DECL_HOOK(bool, ExitVeh, void* pad, bool a, void* veh, bool b, void* vec)
         FadeClips(p, true);
         g_endUntil = 0; g_endMid = g_endMid2 = 0; g_endPed = nullptr; g_endInput = false;
         g_cleanPed = p; g_cleanUntil = Now() + 800u;
-        LogV("botao de entrar: animacao cancelada");
+        LogV("botao de entrar: animacao cancelada"); g_relUntil = 0;
     }
     return hit;
 }
@@ -702,7 +702,7 @@ static void Update()
     if (g_relUntil)
     {
         void* rv = GetVeh(g_relRef);
-        if ((int)(Now() - g_relUntil) >= 0 || g_active >= 0 || rv != g_relBike || !ValidBike(rv)) g_relUntil = 0;
+        if ((int)(Now() - g_relUntil) >= 0 || g_active >= 0 || rv != g_relBike || !ValidBike(rv) || AT(rv, 0x5a0, void*)) g_relUntil = 0;
         else
         {
             AT(rv, 0x800, u8) |= 0x10;   // pe de apoio do jogo (bOnSideStand)
@@ -711,7 +711,7 @@ static void Update()
                 float dth = clamp(e * 0.15f, -0.004f, 0.004f), sn = dth, cs = 1 - dth * dth * 0.5f;
                 if (absf(dth) > 0.00002f) { for (int j = 0; j < 3; j++) { float r = rm[j], u = rm[8 + j]; rm[j] = r * cs + u * sn; rm[8 + j] = u * cs - r * sn; } MatUpdate(rm); UpdateFrame(rv); }
             }
-            if (true)
+            if ((int)(Now() - g_relHold) < 0 || ((AT(rv, 0x5a, u8) >> 3) == 2))
             {
                 Vec* rvel = &AT(rv, F_MOVE, Vec); rvel->x = 0; rvel->y = 0; rvel->z = 0; Vec* rtn = &AT(rv, F_TURN, Vec); rtn->x = 0; rtn->y = 0; rtn->z = 0;
             }
@@ -747,7 +747,7 @@ static void Update()
         if (st == 2) { sb = (u8)((sb & 7) | (4 << 3)); LogV("status da moto %d -> 4 (fisica ativa)", st); }
     }
     static float s_idle; if (g_neutral) s_idle += dt; else s_idle = 0;
-    { u8* bf = &AT(v, 0x800, u8); if (g_neutral && s_idle > 10.0f) *bf |= 0x10; else *bf &= ~0x10; }   // pe de apoio so apos ~1.4 s parado (evita balancar a cada pausa)   // parada: pe de apoio do jogo (inclinacao padrao); empurrando: sem pe de apoio
+    { u8* bf = &AT(v, 0x800, u8); if (g_neutral && s_idle > 10.0f && absf(m[2]) < 0.015f) *bf |= 0x10; else *bf &= ~0x10; }   // pe de apoio so apos ~1.4 s parado (evita balancar a cada pausa)   // parada: pe de apoio do jogo (inclinacao padrao); empurrando: sem pe de apoio
     if (!g_neutral) g_anchorOk = false;
     else if (!g_anchorOk) { g_anchor = bp; g_anchorOk = true; }
     else
@@ -820,10 +820,10 @@ static void Update()
         g_nextDiag = now + 1000u;
     }
     // inclinacao da moto (para o lado do CJ, como na vida real; entra na curva junto com o guidao) e estabilizador de rolagem
-    if (!g_neutral && g_ticks >= 8.0f)
+    if (g_ticks >= 8.0f)
     {
         float spf = clamp(absf(along0) / 0.02f, 0, 1);
-        float tgtZ = (g_neutral ? 0.04f : 0.075f) - 0.12f * g_steer * spf;   // rightZ>0 = inclina para a esquerda (lado do CJ)
+        float tgtZ = g_neutral ? 0.0f : 0.075f - 0.12f * g_steer * spf;   // rightZ>0 = inclina para a esquerda (lado do CJ)
         tgtZ = clamp(tgtZ, -0.08f, 0.16f);
         float err = tgtZ - m[2];
         float dth = clamp(err * 0.10f * dt, -0.006f * dt, 0.006f * dt), sn = dth, cs = 1 - dth * dth * 0.5f;
