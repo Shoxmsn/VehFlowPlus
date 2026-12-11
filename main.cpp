@@ -343,7 +343,7 @@ static void Release(const char* reason)
     if (g_active != -1)
     {
         Log("released: %s", reason);
-        if (g_bike && g_ped) { float* bm = Matrix(g_bike); g_relRef = g_active; g_relBike = g_bike; g_relPed = g_ped; g_relX = bm[12]; g_relY = bm[13]; g_relHold = Now() + 500u; g_relUntil = Now() + 8000u; AT(g_bike, 0x800, u8) |= 0x10; if (g_origStatus == 2 && strcmp(reason, "enter vehicle") && !AT(g_bike, 0x5a0, void*)) { u8& sb = AT(g_bike, 0x5a, u8); if ((sb >> 3) == 4) { sb = (u8)((sb & 7) | (2 << 3)); LogV("status da moto restaurado 4 -> 2"); } } }
+        if (g_bike && g_ped) { float* bm = Matrix(g_bike); g_relRef = g_active; g_relBike = g_bike; g_relPed = g_ped; g_relX = bm[12]; g_relY = bm[13]; g_relHold = Now() + 500u; g_relUntil = Now() + 8000u; AT(g_bike, 0x800, u8) |= 0x10; if (g_origStatus == 2 && strcmp(reason, "enter vehicle") && !AT(g_bike, 0x5a0, void*)) { u8& sb = AT(g_bike, 0x5a, u8); if ((sb >> 3) == 4) { sb = (u8)((sb & 7) | (2 << 3)); LogV("status da moto restaurado 4 -> 2"); Vec* mv = &AT(g_bike, F_MOVE, Vec); mv->x = mv->y = mv->z = 0; Vec* tn = &AT(g_bike, F_TURN, Vec); tn->x = tn->y = tn->z = 0; } } }
         void* p = FindPlayerPed(-1);
         if (p && p == g_ped)
         {
@@ -706,9 +706,9 @@ static void Update()
         else
         {
             AT(rv, 0x800, u8) |= 0x10;   // pe de apoio do jogo (bOnSideStand)
-            if ((int)(Now() - g_relHold) < 0)
+            if ((int)(Now() - g_relHold) < 0 || (g_origStatus == 2 && (AT(rv, 0x5a, u8) >> 3) == 2))
             {
-                Vec* rvel = &AT(rv, F_MOVE, Vec); rvel->x = 0; rvel->y = 0; AT(rv, F_TURN, Vec).z = 0;
+                Vec* rvel = &AT(rv, F_MOVE, Vec); rvel->x = 0; rvel->y = 0; rvel->z = 0; Vec* rtn = &AT(rv, F_TURN, Vec); rtn->x = 0; rtn->y = 0; rtn->z = 0;
             }
             void* rp = FindPlayerPed(-1);
             if (rp && ValidPlayer(rp)) { Vec a = Position(rp), b = Position(rv); float dx = a.x - b.x, dy = a.y - b.y; if (dx * dx + dy * dy > 1.44f) g_relUntil = 0; }

@@ -1,5 +1,7 @@
 # VehFlowPlus 1.5 (C++ rewrite) - Stage 1 / Estagio 1
 
+Languages: **English** | [Português](docs/README.pt-BR.md) | [Русский](docs/README.ru.md) | [Bahasa Indonesia](docs/README.id.md)
+
 **EN:** Rewrite of the lost VehFlow+ mod. Stage 1 = push the motorcycle (animations, hand IK, INI, `VehFlowPlus.log`). Cars, flip, running, bicycles and compatibility come in the next stages.
 **PT:** Reescrita do mod VehFlow+ (codigo perdido). Estagio 1 = empurrar moto (animacoes, IK das maos, INI, `VehFlowPlus.log`). Carros, desvirar, correr, bicicleta e compatibilidade vem nos proximos estagios.
 
