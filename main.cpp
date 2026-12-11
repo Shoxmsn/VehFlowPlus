@@ -337,12 +337,13 @@ static void Pose(void* p, int clip, float speed)
     }
     AT(a, F_ASSOC_SPEED, float) = speed;
 }
+static int g_origStatus = -1;
 static void Release(const char* reason)
 {
     if (g_active != -1)
     {
         Log("released: %s", reason);
-        if (g_bike && g_ped) { float* bm = Matrix(g_bike); g_relRef = g_active; g_relBike = g_bike; g_relPed = g_ped; g_relX = bm[12]; g_relY = bm[13]; g_relHold = Now() + 500u; g_relUntil = Now() + 8000u; AT(g_bike, 0x800, u8) |= 0x10; }
+        if (g_bike && g_ped) { float* bm = Matrix(g_bike); g_relRef = g_active; g_relBike = g_bike; g_relPed = g_ped; g_relX = bm[12]; g_relY = bm[13]; g_relHold = Now() + 500u; g_relUntil = Now() + 8000u; AT(g_bike, 0x800, u8) |= 0x10; if (g_origStatus == 2 && strcmp(reason, "enter vehicle") && !AT(g_bike, 0x5a0, void*)) { u8& sb = AT(g_bike, 0x5a, u8); if ((sb >> 3) == 4) { sb = (u8)((sb & 7) | (2 << 3)); LogV("status da moto restaurado 4 -> 2"); } } }
         void* p = FindPlayerPed(-1);
         if (p && p == g_ped)
         {
@@ -638,6 +639,7 @@ static bool Toggle(void* p)
     AddMoving(best);
     Log("engaged bike ref=%d model=%d", g_active, (int)AT(best, F_MODEL, short));
     g_engOrig = (AT(best, F_VEHFLAGS, u8) & 0x10) != 0; g_lockOn = false;
+    g_origStatus = AT(best, 0x5a, u8) >> 3;
     if (C.wakeEngine && (AT(best, 0x5a, u8) >> 3) == 2) { u8& sb = AT(best, 0x5a, u8); sb = (u8)((sb & 7) | (4 << 3)); LogV("status da moto 2 -> 4 (engage)"); }
     LogV("estado da moto: motor=%d status=%d estatica=%d fisica=0x%x bikeflags=0x%02x", (int)g_engOrig, (int)(AT(best, 0x5a, u8) >> 3), (int)((AT(best, 0x28, unsigned)>>2)&1), (unsigned)AT(best, 0x64, unsigned), (unsigned)AT(best, 0x800, u8));
     { float ms = AT(best, F_MASS, float); Effort ef = PushEffort(ms, 0, 1); LogV("peso: massa=%.0f accel=%.4f maxFrente=%.4f maxRe=%.4f forcaMax=%.4f", (double)ms, (double)ef.accel, (double)ef.maxFwd, (double)ef.maxRev, (double)ef.cap); }
@@ -740,7 +742,7 @@ static void Update()
         if (st == 2) { sb = (u8)((sb & 7) | (4 << 3)); LogV("status da moto %d -> 4 (fisica ativa)", st); }
     }
     static float s_idle; if (g_neutral) s_idle += dt; else s_idle = 0;
-    { u8* bf = &AT(v, 0x800, u8); if (g_neutral && s_idle > 70.0f) *bf |= 0x10; else *bf &= ~0x10; }   // pe de apoio so apos ~1.4 s parado (evita balancar a cada pausa)   // parada: pe de apoio do jogo (inclinacao padrao); empurrando: sem pe de apoio
+    { u8* bf = &AT(v, 0x800, u8); if (g_neutral && s_idle > 10.0f) *bf |= 0x10; else *bf &= ~0x10; }   // pe de apoio so apos ~1.4 s parado (evita balancar a cada pausa)   // parada: pe de apoio do jogo (inclinacao padrao); empurrando: sem pe de apoio
     if (!g_neutral) g_anchorOk = false;
     else if (!g_anchorOk) { g_anchor = bp; g_anchorOk = true; }
     else
