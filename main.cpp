@@ -40,7 +40,7 @@ enum : u32 {
     O_GETHIER = 0x6f54cc, O_BONEIDX = 0x255be8, O_MATARRAY = 0x255b68, O_FRAMENAME = 0x45be78,
     O_FRAMELTM = 0x26fe10, O_RWMATUPD = 0x27e218,
     // hooks
-    H_PROCESS = 0x4d62d4, H_PADX = 0x4dcd40, H_PADY = 0x4dcdd4, H_DUCK = 0x4decb4, H_MOVEANIM = 0x5c1170,
+    H_PROCESS = 0x4d62d4, H_PADX = 0x4dcd40, H_PADY = 0x4dcdd4, H_DUCK = 0x4decb4, H_EXITVEH = 0x4dd844, H_MOVEANIM = 0x5c1170,
     H_PEDCOL = 0x5996dc, H_PEDRENDER = 0x59d3b8, H_BIKEAI = 0x6856b4, H_BIKEPRE = 0x6860c8, H_BIKECOL = 0x686dac,
     // dados
     D_TIME_MS = 0xbdc558, D_TIME_STEP = 0xbdc580, D_PAUSE_USER = 0xbdc594, D_PAUSE_CODE = 0xbdc595,
@@ -342,7 +342,6 @@ static void Release(const char* reason)
     if (g_active != -1)
     {
         Log("released: %s", reason);
-        if (g_bike && g_ped && C.wakeEngine && !g_engOrig && ValidBike(g_bike)) AT(g_bike, F_VEHFLAGS, u8) &= ~0x10;
         if (g_bike && g_ped) { float* bm = Matrix(g_bike); g_relRef = g_active; g_relBike = g_bike; g_relPed = g_ped; g_relX = bm[12]; g_relY = bm[13]; g_relHold = Now() + 500u; g_relUntil = Now() + 8000u; AT(g_bike, 0x800, u8) |= 0x10; }
         void* p = FindPlayerPed(-1);
         if (p && p == g_ped)
@@ -639,9 +638,25 @@ static bool Toggle(void* p)
     AddMoving(best);
     Log("engaged bike ref=%d model=%d", g_active, (int)AT(best, F_MODEL, short));
     g_engOrig = (AT(best, F_VEHFLAGS, u8) & 0x10) != 0; g_lockOn = false;
+    if (C.wakeEngine && (AT(best, 0x5a, u8) >> 3) == 2) { u8& sb = AT(best, 0x5a, u8); sb = (u8)((sb & 7) | (4 << 3)); LogV("status da moto 2 -> 4 (engage)"); }
     LogV("estado da moto: motor=%d status=%d estatica=%d fisica=0x%x bikeflags=0x%02x", (int)g_engOrig, (int)(AT(best, 0x5a, u8) >> 3), (int)((AT(best, 0x28, unsigned)>>2)&1), (unsigned)AT(best, 0x64, unsigned), (unsigned)AT(best, 0x800, u8));
     { float ms = AT(best, F_MASS, float); Effort ef = PushEffort(ms, 0, 1); LogV("peso: massa=%.0f accel=%.4f maxFrente=%.4f maxRe=%.4f forcaMax=%.4f", (double)ms, (double)ef.accel, (double)ef.maxFwd, (double)ef.maxRev, (double)ef.cap); }
     return true;
+}
+DECL_HOOK(bool, ExitVeh, void* pad, bool a, void* veh, bool b, void* vec)
+{
+    bool hit = ExitVeh(pad, a, veh, b, vec);
+    if (!hit || !g_ready || pad != GetPad(0)) return hit;
+    void* p = FindPlayerPed(-1);
+    if (p && ((g_active >= 0 && p == g_ped) || (g_endUntil && p == g_endPed)))
+    {
+        if (g_active >= 0) Release("enter vehicle");
+        FadeClips(p, true);
+        g_endUntil = 0; g_endMid = g_endMid2 = 0; g_endPed = nullptr; g_endInput = false;
+        g_cleanPed = p; g_cleanUntil = Now() + 800u;
+        LogV("botao de entrar: animacao cancelada");
+    }
+    return hit;
 }
 DECL_HOOK(bool, Duck, void* pad, void* p)
 {
@@ -719,7 +734,11 @@ static void Update()
     if (absf(y) < 0.08f) y = 0;   // faixa estreita no eixo horizontal: so vira o guidao
     else { float mg = root(x * x + y * y); if (mg > 1) mg = 1; y = (y > 0 ? 1 : -1) * (0.45f + 0.55f * mg); }   // metade de cima = frente, de baixo = re; velocidade pela intensidade
     g_neutral = (y == 0);
-    if (C.wakeEngine) AT(v, F_VEHFLAGS, u8) |= 0x10;   // motor 'ligado' so para a fisica funcionar; restaurado ao soltar
+    if (C.wakeEngine)
+    {   // moto desligada/estacionada pode estar em status SIMPLE(2) (sem fisica): passa para ABANDONED(4)
+        u8& sb = AT(v, 0x5a, u8); int st = sb >> 3;
+        if (st == 2) { sb = (u8)((sb & 7) | (4 << 3)); LogV("status da moto %d -> 4 (fisica ativa)", st); }
+    }
     static float s_idle; if (g_neutral) s_idle += dt; else s_idle = 0;
     { u8* bf = &AT(v, 0x800, u8); if (g_neutral && s_idle > 70.0f) *bf |= 0x10; else *bf &= ~0x10; }   // pe de apoio so apos ~1.4 s parado (evita balancar a cada pausa)   // parada: pe de apoio do jogo (inclinacao padrao); empurrando: sem pe de apoio
     if (!g_neutral) g_anchorOk = false;
@@ -917,6 +936,7 @@ extern "C" void OnAllModsLoaded()
     g_modelInfo = (void**)(base + D_MODELINFO);
     HOOK(GameProcess, (void*)(base + H_PROCESS));
     HOOK(Duck, (void*)(base + H_DUCK));
+    HOOK(ExitVeh, (void*)(base + H_EXITVEH));
     HOOK(PadX, (void*)(base + H_PADX));
     HOOK(PadY, (void*)(base + H_PADY));
     HOOK(MoveAnim, (void*)(base + H_MOVEANIM));
