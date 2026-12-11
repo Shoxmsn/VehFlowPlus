@@ -1,0 +1,92 @@
+name: Build VehFlowPlus64
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build ARM64
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          ndk-version: r27c
+          api-level: 24
+
+      - name: Build with ndk-build
+        working-directory: ./VehFlow
+        run: |
+          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk \
+            NDK_APPLICATION_MK=./Application.mk \
+            APP_ABI=arm64-v8a \
+            APP_PLATFORM=android-24 \
+            -j$(nproc)
+
+      - name: Verify build output
+        run: |
+          ls -la VehFlow/libs/arm64-v8a/
+          file VehFlow/libs/arm64-v8a/libVehFlowPlus64.so
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VehFlowPlus64-arm64
+          path: VehFlow/libs/arm64-v8a/libVehFlowPlus64.so
+          retention-days: 30
+
+      - name: Create release (on tag)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: VehFlow/libs/arm64-v8a/libVehFlowPlus64.so
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  build-arm32:
+    name: Build ARM32 (optional)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: false  # Disabled by default - enable if needed
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Android NDK
+        uses: android-actions/setup-android@v3
+        with:
+          ndk-version: r27c
+          api-level: 24
+
+      - name: Build ARM32
+        working-directory: ./VehFlow
+        run: |
+          ndk-build NDK_PROJECT_PATH=. APP_BUILD_SCRIPT=./Android.mk \
+            NDK_APPLICATION_MK=./Application.mk \
+            APP_ABI=armeabi-v7a \
+            APP_PLATFORM=android-24 \
+            -j$(nproc)
+
+      - name: Verify build output
+        run: |
+          ls -la VehFlow/libs/armeabi-v7a/
+          file VehFlow/libs/armeabi-v7a/libVehFlowPlus64.so
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VehFlowPlus64-arm32
+          path: VehFlow/libs/armeabi-v7a/libVehFlowPlus64.so
+          retention-days: 30
