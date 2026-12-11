@@ -343,7 +343,7 @@ static void Release(const char* reason)
     if (g_active != -1)
     {
         Log("released: %s", reason);
-        if (g_bike && g_ped) { float* bm = Matrix(g_bike); g_relRef = g_active; g_relBike = g_bike; g_relPed = g_ped; g_relX = bm[12]; g_relY = bm[13]; g_relHold = Now() + 500u; g_relUntil = Now() + 60000u; AT(g_bike, 0x800, u8) |= 0x10; if (g_origStatus == 2 && strcmp(reason, "enter vehicle") && !AT(g_bike, 0x5a0, void*)) { u8& sb = AT(g_bike, 0x5a, u8); if ((sb >> 3) == 4) { sb = (u8)((sb & 7) | (2 << 3)); LogV("status da moto restaurado 4 -> 2"); Vec* mv = &AT(g_bike, F_MOVE, Vec); mv->x = mv->y = mv->z = 0; Vec* tn = &AT(g_bike, F_TURN, Vec); tn->x = tn->y = tn->z = 0; } } }
+        if (g_bike && g_ped) { float* bm = Matrix(g_bike); g_relRef = g_active; g_relBike = g_bike; g_relPed = g_ped; g_relX = bm[12]; g_relY = bm[13]; g_relHold = Now() + 500u; g_relUntil = Now() + 60000u; AT(g_bike, 0x800, u8) |= 0x10; if (false && g_origStatus == 2 && strcmp(reason, "enter vehicle") && !AT(g_bike, 0x5a0, void*)) { u8& sb = AT(g_bike, 0x5a, u8); if ((sb >> 3) == 4) { sb = (u8)((sb & 7) | (2 << 3)); LogV("status da moto restaurado 4 -> 2"); Vec* mv = &AT(g_bike, F_MOVE, Vec); mv->x = mv->y = mv->z = 0; Vec* tn = &AT(g_bike, F_TURN, Vec); tn->x = tn->y = tn->z = 0; } } }
         void* p = FindPlayerPed(-1);
         if (p && p == g_ped)
         {
